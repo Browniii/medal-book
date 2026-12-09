@@ -118,29 +118,45 @@ body.no-gl #flat { display: grid; } body.no-gl #loader { display: none; }
 window.BOOK = fetch('book.json?v=__BUILD__', { cache: 'no-cache' }).then((r) => r.json());
 window.BOOK.then((B) => {
   const word = document.getElementById('glyphs'), NS = 'http://www.w3.org/2000/svg';
-  const [vx, vy, vw, vh] = B.script.viewBox.split(/[\s,]+/).map(Number);
   const probe = document.createElementNS(NS, 'svg');
   probe.setAttribute('viewBox', B.script.viewBox);
   probe.style.cssText = 'position:absolute;width:10px;height:10px;visibility:hidden;pointer-events:none';
   document.body.appendChild(probe);
-  word.style.aspectRatio = vw + ' / ' + vh;
-  const pad = vh * .03, n = B.script.paths.length, STEP = 60, START = 650;
-  B.script.paths.forEach((d, i) => {
+  const STEP = 60, START = 650;
+  const parts = B.script.paths.map((d) => {
     const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); probe.appendChild(p);
-    const bb = p.getBBox(), x = bb.x - pad, y = bb.y - pad, w = bb.width + 2 * pad, h = bb.height + 2 * pad;
-    const svg = "<svg xmlns='" + NS + "' viewBox='" + x + ' ' + y + ' ' + w + ' ' + h + "' preserveAspectRatio='none'><path d='" + d + "'/></svg>";
-    const g = document.createElement('i'); g.className = 'g';
-    g.style.cssText = 'left:' + (x - vx) / vw * 100 + '%;top:' + (y - vy) / vh * 100 + '%;width:' + w / vw * 100 + '%;height:' + h / vh * 100 + '%;animation-delay:' + i * 55 + 'ms';
-    const m = document.createElement('s'), sh = document.createElement('b');
-    m.style.setProperty('--m', 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")');
-    m.style.animationDelay = START + i * STEP + 'ms';
-    // the sheen strip is two word-widths long, placed in word coordinates, so every glyph shows the same sweep
-    sh.style.left = -(x - vx) / w * 100 + '%'; sh.style.width = 200 * vw / w + '%';
-    m.appendChild(sh); g.appendChild(m); word.appendChild(g);
+    const bb = p.getBBox(); return { d, x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+  });
+  // pieces that overlap side by side belong to one glyph (the bars of a ≡, a dot inside a ring)
+  const glyphs = [];
+  for (const q of parts) {
+    const last = glyphs[glyphs.length - 1];
+    const ov = last ? Math.min(last.x1, q.x + q.w) - Math.max(last.x0, q.x) : -1;
+    if (last && ov > .3 * Math.min(q.w, last.x1 - last.x0)) { last.parts.push(q); last.x1 = Math.max(last.x1, q.x + q.w); last.y0 = Math.min(last.y0, q.y); last.y1 = Math.max(last.y1, q.y + q.h); }
+    else glyphs.push({ parts: [q], x0: q.x, x1: q.x + q.w, y0: q.y, y1: q.y + q.h });
+  }
+  // every glyph centred on one line
+  const tall = Math.max(...glyphs.map((g) => g.y1 - g.y0)), pad = tall * .06;
+  const vx = glyphs[0].x0 - pad, vw = glyphs[glyphs.length - 1].x1 + pad - vx, vh = tall + 2 * pad;
+  word.style.aspectRatio = vw + ' / ' + vh;
+  glyphs.forEach((gl, gi) => {
+    const shift = vh / 2 - (gl.y0 + gl.y1) / 2;      // moves this glyph's centre onto the line
+    for (const q of gl.parts) {
+      const x = q.x - pad / 2, y = q.y - pad / 2, w = q.w + pad, h = q.h + pad, top = y + shift;
+      const svg = "<svg xmlns='" + NS + "' viewBox='" + x + ' ' + y + ' ' + w + ' ' + h + "' preserveAspectRatio='none'><path d='" + q.d + "'/></svg>";
+      const g = document.createElement('i'); g.className = 'g';
+      g.style.cssText = 'left:' + (x - vx) / vw * 100 + '%;top:' + top / vh * 100 + '%;width:' + w / vw * 100 + '%;height:' + h / vh * 100 + '%;animation-delay:' + gi * 70 + 'ms';
+      const m = document.createElement('s'), sh = document.createElement('b');
+      m.style.setProperty('--m', 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")');
+      m.style.animationDelay = START + gi * STEP + 'ms';      // a glyph's pieces bob together
+      // the sheen strip is two word-widths long, placed in word coordinates, so every glyph shows the same sweep
+      sh.style.left = -(x - vx) / w * 100 + '%'; sh.style.width = 200 * vw / w + '%';
+      m.appendChild(sh); g.appendChild(m); word.appendChild(g);
+    }
   });
   probe.remove();
   const dots = document.querySelector('#loader .dots');
-  dots.querySelectorAll('i').forEach((el, k) => { el.style.animationDelay = START + (n + 1 + k) * STEP + 'ms'; });
+  dots.querySelectorAll('i').forEach((el, k) => { el.style.animationDelay = START + (glyphs.length + 1 + k) * STEP + 'ms'; });
   setTimeout(() => dots.classList.add('in'), START);
 }).catch(() => {});
 // called when the book is ready: each glyph finishes the bounce it is in, then rests
@@ -299,39 +315,53 @@ let actx = null, master = null;
 const clips = {};
 async function loadSounds() {
   if (!AC) return;
-  actx = new AC();
+  // iPhone: play through the ring/silent switch, like a game would (Safari 17+)
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older browsers */ }
+  actx = new AC({ latencyHint: 'interactive' });
   master = actx.createGain(); master.gain.value = VOLUME; master.connect(actx.destination);
+  actx.onstatechange = () => { if (actx.state === 'running') flushMissed(); };
   actx.resume().catch(() => {});
+  const decode = (buf) => new Promise((ok, no) => { const r = actx.decodeAudioData(buf, ok, no); if (r && r.then) r.then(ok, no); });
   await Promise.all(['chime', 'open', 'close', 'ready', 'tap', 'zoomin', 'zoomout', 'medalout', 'medalin'].map(async (n) => {
-    try {
-      const buf = await (await get(`sfx/${n}.mp3`)).arrayBuffer();
-      clips[n] = await new Promise((ok, no) => { const r = actx.decodeAudioData(buf, ok, no); if (r && r.then) r.then(ok, no); });
-    } catch (e) { /* silent: the book works without sound */ }
+    for (let attempt = 0; attempt < 3 && !clips[n]; attempt++) {   // a dropped request or a failed decode gets two more tries
+      try { clips[n] = await decode(await (await get(`sfx/${n}.mp3`)).arrayBuffer()); } catch (e) { await wait(250 * (attempt + 1)); }
+    }
   }));
 }
-let missed = null;                                  // a sound the browser held back: { name, at }
-function play(name, delay = 0) {
-  if (!actx || !clips[name]) return;
-  if (actx.state !== 'running') {                   // still locked: keep it, and try anyway (allowed on repeat visits)
-    missed = { name, at: performance.now() + delay * 1000 };
-    actx.resume().catch(() => {});
-    return;
-  }
+/* Sounds the browser held back (audio locked, or the context asleep after the tab was hidden) wait here with the
+   time they were meant to start. When sound comes back - by itself, or on the first touch, click or key - each one
+   still in time plays, from where it would be now if it had started on cue; anything long over is dropped. */
+let missed = [];
+function startClip(name, when, offset = 0) {
   const s = actx.createBufferSource(), g = actx.createGain();
   s.buffer = clips[name]; g.gain.value = GAIN[name] ?? 1;
   s.connect(g).connect(master);
-  s.start(actx.currentTime + delay);
+  s.start(when, offset);
 }
-// browsers keep sound locked until the first click, tap or key on the page: unlock on the first one, and
-// play the sound that was held back if it belongs to what is still on screen (the last few seconds)
+function play(name, delay = 0) {
+  if (!actx || !clips[name]) return;
+  if (actx.state === 'running') { startClip(name, actx.currentTime + delay); return; }
+  missed.push({ name, at: performance.now() + delay * 1000 });
+  if (missed.length > 4) missed.shift();
+  actx.resume().catch(() => {});
+}
+function flushMissed() {
+  const now = performance.now(), list = missed; missed = [];
+  for (const m of list) {
+    const late = (now - m.at) / 1000, dur = clips[m.name].duration;
+    if (late < 0) startClip(m.name, actx.currentTime - late);                 // still in the future
+    else if (late < Math.min(1.2, dur * .6)) startClip(m.name, actx.currentTime, late);   // join it in progress
+  }
+}
+// unlock on every gesture until sound runs (Safari also wants a sound started inside the gesture: a silent one)
 function unlock() {
   if (!actx || actx.state === 'running') return;
-  actx.resume().then(() => {
-    if (missed && performance.now() - missed.at < 2600) play(missed.name);
-    missed = null;
-  }).catch(() => {});
+  try { const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, 22050); s.connect(actx.destination); s.start(0); } catch (e) { /* fine */ }
+  actx.resume().then(flushMissed).catch(() => {});
 }
-for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown', 'click']) addEventListener(ev, unlock, { passive: true, capture: true });
+for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'keydown', 'click', 'wheel']) addEventListener(ev, unlock, { passive: true, capture: true });
+// a hidden tab, a phone call or the lock screen puts the context to sleep ('suspended' / 'interrupted'): wake it on return
+for (const ev of ['visibilitychange', 'focus', 'pageshow']) addEventListener(ev, () => { if (actx && document.visibilityState === 'visible' && actx.state !== 'running') actx.resume().catch(() => {}); });
 const soundsReady = loadSounds();
 
 /* ---------------------------------------------------------------- renderer */
@@ -1453,20 +1483,25 @@ addEventListener('pointerup', (e) => {
   if (busy || multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
   if (mode === 'medal') { if (medalState === 'out') putBack(); return; }
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
-  const hit = ray.intersectObjects([...pageTargets, ...coverTargets], false)[0];
+  // the first thing under the pointer, medal included: only the outside of the cover closes the book
+  const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
+  const outside = hit && coverTargets.includes(hit.object) && hit.object !== jointBack && hit.object !== jointFront && hit.face && hit.face.materialIndex === 0;
   if (mode === 'focus') { play('tap'); toFree(); return; }
   if (mode !== 'free' || !hit) return;
   play('tap');
   if (!isOpen) openBook();
-  else if (pageTargets.includes(hit.object)) toFocus();
+  else if (!outside) toFocus();
   else closeBook();
 });
 
+let leanK = 0;
 const LEAN = { x: 0.085, y: 0.12 };                  // radians at the edge of the screen
 function frame(now) {
   runTweens(now);
-  const on = mode === 'focus';
-  const tx = on ? aim.y * LEAN.x : 0, ty = on ? -aim.x * LEAN.y : 0;
+  // the lean fades in slowly once focus has settled, and out again when it ends: never a snap
+  leanK += ((mode === 'focus' ? 1 : 0) - leanK) * (mode === 'focus' ? .025 : .08);
+  const g = leanK * leanK * (3 - 2 * leanK);
+  const tx = aim.y * LEAN.x * g, ty = -aim.x * LEAN.y * g;
   // a soft spring rather than a straight chase: it eases in and settles without a snap
   leanVel.x += (tx - leanNow.x) * .012; leanVel.y += (ty - leanNow.y) * .012;
   leanVel.x *= .86; leanVel.y *= .86;
@@ -1520,18 +1555,9 @@ const loader = $('#loader');
 const heard = () => actx && actx.state === 'running';
 document.body.classList.add('loaded');
 window.loaderDone && window.loaderDone();
-if (actx && !heard()) {
-  document.body.classList.add('waiting');
-  await new Promise((go) => {
-    const evs = ['pointerup', 'keydown', 'touchend'];
-    const once = () => { evs.forEach((ev) => removeEventListener(ev, once, true)); go(); };
-    evs.forEach((ev) => addEventListener(ev, once, true));
-  });
-  missed = null;
-  try { await within(actx.resume(), 600); } catch (e) { /* carries on silently */ }
-  missed = null;
-  document.body.classList.remove('waiting');
-}
+// no tap needed: the book shows and opens by itself. Sound plays if the browser allows it now; if not, it
+// starts on the first touch, click or key, picking up whatever is still playing out on screen.
+if (actx && !heard()) { try { await within(actx.resume(), 400); } catch (e) { /* carries on; sound unlocks on first gesture */ } }
 play('ready');
 loader.classList.add('out');
 await Promise.race([new Promise((r) => loader.addEventListener('transitionend', r, { once: true })), wait(900)]);
