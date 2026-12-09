@@ -1348,10 +1348,12 @@ async function popMedal() {
   camera.attach(medal);
   const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), p1 = new THREE.Vector3(0, 0, -medalDist()), arc = p0.distanceTo(p1) * .07;
   tween(.7, (k) => { veil.material.opacity = .5 * k; }, outQuint);
-  await tween(.8, (k) => {                           // straight to the middle, turning only to face the camera
+  await tween(.8, (k) => {                           // to the middle, flipping once end over end
     medal.position.lerpVectors(p0, p1, k);
     medal.position.y += Math.sin(Math.PI * k) * arc;
     medal.quaternion.slerpQuaternions(q0, qI, k);
+    qTmp.setFromAxisAngle(AX_X, Math.PI * 2 * (1 - k));   // about the art's own horizontal axis
+    medal.quaternion.multiply(qTmp);
   }, easeOutCirc);
   medalT0 = performance.now(); medalState = 'out'; busy = false;
 }
