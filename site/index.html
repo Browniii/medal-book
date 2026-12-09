@@ -30,6 +30,7 @@ body.bg-on #bg { opacity: 1; }
 /* the book only appears once the loader has gone */
 #stage { position: fixed; inset: 0; touch-action: none; opacity: 0; transition: opacity 1s var(--ease); }
 body.show #stage { opacity: 1; }
+body.waiting #stage { cursor: pointer; }
 body.free #stage { cursor: grab; }
 body.free #stage.drag { cursor: grabbing; }
 #stage canvas { display: block; width: 100%; height: 100%; outline: none; }
@@ -119,7 +120,7 @@ void main(){
     vec3 q2 = vec3(0, 0, 5.) + normalize(vec3(p, -1.)) * d;
     float rz = map(q2);
     float f = clamp((rz - map(q2 + .1)) * 0.5, -.1, 1.);
-    vec3 l = vec3(0.1, 0.3, .4) + vec3(5., 2.5, 3.) * f;
+    vec3 l = vec3(.36, .085, .05) + vec3(4.4, 4.0, 1.5) * f;       // recoloured: oxblood depths, gold light
     cl = cl * l + smoothstep(2.5, .0, rz) * .7 * l;
     d += min(rz, 1.);
   }
@@ -138,10 +139,15 @@ void main(){
   const SCALE = 0.5;                      // half resolution: it's soft by nature, and it leaves the GPU to the book
   const size = () => { c.width = Math.max(2, Math.round(innerWidth * SCALE)); c.height = Math.max(2, Math.round(innerHeight * SCALE)); gl.viewport(0, 0, c.width, c.height); };
   size(); addEventListener('resize', size);
-  const t0 = performance.now();
-  const loop = (now) => { gl.uniform1f(uT, (now - t0) / 1000); gl.uniform2f(uR, c.width, c.height); gl.drawArrays(gl.TRIANGLES, 0, 3); requestAnimationFrame(loop); };
-  requestAnimationFrame(loop);
-  requestAnimationFrame(() => document.body.classList.add('bg-on'));
+  // nothing is drawn while the book loads: the book's page starts this when it appears
+  let started = false;
+  window.startBackdrop = () => {
+    if (started) return; started = true;
+    const t0 = performance.now();
+    const loop = (now) => { gl.uniform1f(uT, (now - t0) / 1000 + 4); gl.uniform2f(uR, c.width, c.height); gl.drawArrays(gl.TRIANGLES, 0, 3); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+    requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add('bg-on')));
+  };
 })();
 </script>
 
@@ -199,7 +205,7 @@ async function loadSounds() {
   actx = new AC();
   master = actx.createGain(); master.gain.value = VOLUME; master.connect(actx.destination);
   actx.resume().catch(() => {});
-  await Promise.all(['chime', 'open', 'close'].map(async (n) => {
+  await Promise.all(['chime', 'open', 'close', 'ready', 'tap', 'zoomin', 'zoomout'].map(async (n) => {
     try {
       const buf = await (await fetch(`sfx/${n}.mp3`)).arrayBuffer();
       clips[n] = await new Promise((ok, no) => { const r = actx.decodeAudioData(buf, ok, no); if (r && r.then) r.then(ok, no); });
@@ -877,12 +883,14 @@ async function closeBook() {
 }
 async function toFree() {                            // ease back a little: the book is now yours to turn
   busy = true; setMode('moving');
+  play('zoomout');
   const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(TARGET_OPEN));
   await flyTo(TARGET_OPEN, { phi: s0.phi, theta: s0.theta }, openDist * 1.12, .9, outQuint);
   busy = false; setMode('free');
 }
 async function toFocus() {
   busy = true; setMode('moving');
+  play('zoomin');
   await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.3);
   busy = false; setMode('focus');
 }
@@ -890,29 +898,38 @@ async function toFocus() {
 /* ---------------------------------------------------------------- pointer */
 const stage = $('#stage');
 const ray = new THREE.Raycaster();
-const aim = { x: 0, y: 0 }, leanNow = { x: 0, y: 0 };
+const aim = { x: 0, y: 0 }, leanNow = { x: 0, y: 0 }, leanVel = { x: 0, y: 0 }, idle = { ry: 0 };
 let down = null;
 const ndc = (e) => ({ x: e.clientX / innerWidth * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 });
-stage.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse' || down) Object.assign(aim, ndc(e));
-});
-stage.addEventListener('pointerleave', () => { aim.x = aim.y = 0; });
+// where the pointer is over the open book (-1..1 across it), held at the edges once it goes past them
+const corner = new THREE.Vector3();
+function aimAt(e) {
+  let x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    corner.set(gutterX + sx * OPEN_W / 2, sy * H / 2, -D / 2).project(camera);
+    x0 = Math.min(x0, corner.x); x1 = Math.max(x1, corner.x); y0 = Math.min(y0, corner.y); y1 = Math.max(y1, corner.y);
+  }
+  const p = ndc(e);
+  aim.x = clamp((p.x - (x0 + x1) / 2) / ((x1 - x0) / 2), -1, 1);
+  aim.y = clamp((p.y - (y0 + y1) / 2) / ((y1 - y0) / 2), -1, 1);
+}
+stage.addEventListener('pointermove', (e) => { if (mode === 'focus' && (e.pointerType === 'mouse' || down)) aimAt(e); });
 stage.addEventListener('pointerdown', (e) => {
   stage.classList.add('drag'); down = { x: e.clientX, y: e.clientY, t: performance.now() };
-  if (e.pointerType !== 'mouse') Object.assign(aim, ndc(e));
+  if (e.pointerType !== 'mouse' && mode === 'focus') aimAt(e);
 });
 addEventListener('pointerup', (e) => {
   stage.classList.remove('drag');
-  if (e.pointerType !== 'mouse') aim.x = aim.y = 0;   // a finger lets go: the page settles back
+  if (e.pointerType !== 'mouse') aim.x = aim.y = 0;   // a finger lets go: the page settles back, slowly
   if (!down) return;
   const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t;
   down = null;
   if (busy || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
-  if (mode === 'focus') { toFree(); return; }
-  if (mode !== 'free') return;
   ray.setFromCamera(new THREE.Vector2(...Object.values(ndc(e))), camera);
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets], false)[0];
-  if (!hit) return;
+  if (mode === 'focus') { play('tap'); toFree(); return; }
+  if (mode !== 'free' || !hit) return;
+  play('tap');
   if (!isOpen) openBook();
   else if (pageTargets.includes(hit.object)) toFocus();
   else closeBook();
@@ -923,8 +940,11 @@ function frame(now) {
   runTweens(now);
   const on = mode === 'focus';
   const tx = on ? aim.y * LEAN.x : 0, ty = on ? -aim.x * LEAN.y : 0;
-  leanNow.x += (tx - leanNow.x) * .06; leanNow.y += (ty - leanNow.y) * .06;
-  lean.rotation.set(leanNow.x, leanNow.y, 0);
+  // a soft spring rather than a straight chase: it eases in and settles without a snap
+  leanVel.x += (tx - leanNow.x) * .012; leanVel.y += (ty - leanNow.y) * .012;
+  leanVel.x *= .86; leanVel.y *= .86;
+  leanNow.x += leanVel.x; leanNow.y += leanVel.y;
+  lean.rotation.set(leanNow.x, leanNow.y + idle.ry, 0);
   if (mode === 'free') controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
@@ -950,20 +970,50 @@ await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r))
 
 // 1. the loader leaves completely before anything else appears
 const loader = $('#loader');
+const heard = () => actx && actx.state === 'running';
+if (heard()) play('ready');
 loader.classList.add('out');
 await Promise.race([new Promise((r) => loader.addEventListener('transitionend', r, { once: true })), wait(900)]);
 loader.style.display = 'none';
 await wait(120);
 
-// 2. the closed book arrives, with the chime: three-quarter view, a slow push in
+// 2. the closed book arrives (and the backdrop with it), with the chime: three-quarter view, a slow push in
 requestAnimationFrame(frame);
 document.body.classList.add('show');
-play('chime');
+window.startBackdrop && window.startBackdrop();
+if (heard()) play('chime');
 tween(1.6, (k) => { lean.position.y = -6 * (1 - k); });
 await tween(1.6, (k) => { camera.position.lerpVectors(camA, camB, k); camera.lookAt(TARGET_CLOSED); });
-await wait(250);
 
-// 3. it opens to the summoning spread and settles into focus
+// 3. browsers keep sound off until the page is touched. If it's still off, the closed book waits, breathing,
+//    for that first tap (anywhere), so the opening is heard; if sound is already allowed it opens by itself.
+if (!heard()) {
+  document.body.classList.add('waiting');
+  let breathing = true;
+  const t1 = performance.now();
+  (function breathe() {
+    if (!breathing) return;
+    const k = (performance.now() - t1) / 1000;
+    lean.position.y = Math.sin(k * 1.6) * 1.6;
+    idle.ry = Math.sin(k * .8) * .035;
+    requestAnimationFrame(breathe);
+  })();
+  await new Promise((go) => {
+    const once = () => { ['pointerup', 'keydown', 'touchend'].forEach((ev) => removeEventListener(ev, once, true)); go(); };
+    ['pointerup', 'keydown', 'touchend'].forEach((ev) => addEventListener(ev, once, true));
+  });
+  breathing = false;
+  missed = null;
+  try { await within(actx.resume(), 600); } catch (e) { /* opens silently */ }
+  document.body.classList.remove('waiting');
+  play('tap'); play('chime', .1);
+  const y0 = lean.position.y, r0 = idle.ry;
+  tween(.6, (k) => { lean.position.y = y0 * (1 - k); idle.ry = r0 * (1 - k); });
+} else {
+  await wait(250);
+}
+
+// 4. it opens to the summoning spread and settles into focus
 document.body.classList.add('live');
 await openBook();
 </script>
