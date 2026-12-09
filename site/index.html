@@ -1329,7 +1329,7 @@ function setMode(m) {
   if (m === 'focus') aim.x = aim.y = 0;              // no lean toward wherever the pointer was before the move
   document.body.classList.toggle('free', m === 'free');
   document.body.classList.toggle('medal', m === 'medal');
-  if (m !== 'focus' && m !== 'free') { over = false; document.body.classList.remove('over'); }
+  if (m !== 'focus' && m !== 'free' && m !== 'moving') { over = false; document.body.classList.remove('over'); }
   controls.enabled = m === 'free';
 }
 // camera moves shaped to their sounds: the whoosh peaks early, so the move's fastest moment lands on it
@@ -1417,7 +1417,7 @@ function seatInCamera(pT, qT) {
 let medalRun = 0, medalDir = null;                    // 'out' (on its way out, or out) | 'in' (on its way home)
 async function popMedal() {
   const run = ++medalRun, live = () => run === medalRun;
-  busy = true; if (viewMove) medalFrom = viewMove; else if (mode !== 'medal') medalFrom = mode; medalState = 'moving'; medalDir = 'out'; setMode('medal');
+  busy = true; if (viewMove) medalFrom = viewMove; else if (mode === 'moving') medalFrom = 'focus'; else if (mode !== 'medal') medalFrom = mode; medalState = 'moving'; medalDir = 'out'; setMode('medal');
   play('medalout');                                  // its pop (0.09 s in) lands as the medal leaves the pocket
   hoverNow = hoverVel = 0;
   placeVeil(); medalZoom = medalZoomNow = 1; qUser.identity(); spinVel.x = spinVel.y = 0;
@@ -1512,10 +1512,11 @@ function hitMedalNow(e) {                            // wherever it is right now
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
   return ray.intersectObject(medal, true).length > 0;
 }
-function hitMedal(e) {
+function hitMedal(e) {                               // seated, and in sight: not still under the opening cover
   if (!medal || medalState !== 'seated' || !isOpen) return false;
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
-  return ray.intersectObject(medal, true).length > 0;
+  const h = ray.intersectObjects([...coverTargets, ...medal.children], false)[0];
+  return !!h && medal.children.includes(h.object);
 }
 stage.addEventListener('pointermove', (e) => {
   const p = pts.get(e.pointerId);
@@ -1539,8 +1540,8 @@ stage.addEventListener('pointermove', (e) => {
   if (p) { p.x = e.clientX; p.y = e.clientY; }
   if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || (down && !gyroOn))) aimAt(e);
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
-  if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) {
-    over = settled() && hitMedal(e);
+  if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free' || mode === 'moving')) {
+    over = (mode === 'moving' || settled()) && hitMedal(e);
     document.body.classList.toggle('over', over);
   }
 });
@@ -1548,7 +1549,7 @@ stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // the medal comes out the moment it is pressed, not on release (on its way home too: it turns round)
   if (pts.size === 1 && mode === 'medal' && medalDir === 'in' && hitMedalNow(e)) { down = null; popMedal(); return; }
-  if (pts.size === 1 && ((settled() && (mode === 'focus' || mode === 'free')) || (viewMove && medalState === 'seated')) && hitMedal(e)) { down = null; popMedal(); return; }
+  if (pts.size === 1 && ((settled() && (mode === 'focus' || mode === 'free')) || mode === 'moving') && hitMedal(e)) { down = null; popMedal(); return; }   // any time it's in sight, the book still opening included
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
   stage.classList.add('drag');
@@ -1577,7 +1578,7 @@ addEventListener('pointerup', (e) => {
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
   const outside = hit && coverTargets.includes(hit.object) && hit.object !== jointBack && hit.object !== jointFront && hit.face && hit.face.materialIndex === 0;
-  if (mode === 'focus' || viewMove === 'focus') { play('tap'); toFree(); return; }
+  if (mode === 'focus' || viewMove === 'focus') { if (!hit) { play('tap'); toFree(); } return; }   // only a tap off the book leaves focus
   if ((mode !== 'free' && viewMove !== 'free') || !hit) return;
   play('tap');
   if (!isOpen) openBook();
