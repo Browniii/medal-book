@@ -1389,52 +1389,84 @@ function applySpin(ax, ay) {                         // turn about the screen's 
 }
 function zoomBy(f) { medalZoom = clamp(medalZoom * f, .5, Math.min(2.2, veilZ * .8 / medalDist())); }
 
+// where the medal sits in its pocket, as seen from the camera (the book may be leaning, so it's worked out live)
+const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), mSeat = new THREE.Matrix4(), sTmp = new THREE.Vector3();
+function seatInCamera(pT, qT) {
+  mSeat.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z);
+  lean.updateMatrixWorld(true); camera.updateMatrixWorld();
+  mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, mSeat));
+  mL.decompose(pT, qT, sTmp);
+}
+// Out and back in can each be turned round mid-flight: a new move takes over from wherever the medal is, the old one
+// stops at once (its frames do nothing), and a shorter way left makes for a shorter move.
+let medalRun = 0, medalDir = null;                    // 'out' (on its way out, or out) | 'in' (on its way home)
 async function popMedal() {
-  busy = true; medalFrom = mode; medalState = 'moving'; setMode('medal');
+  const run = ++medalRun, live = () => run === medalRun;
+  busy = true; if (mode !== 'medal') medalFrom = mode; medalState = 'moving'; medalDir = 'out'; setMode('medal');
   play('medalout');                                  // its pop (0.09 s in) lands as the medal leaves the pocket
-  const z0 = medal.position.z;
   hoverNow = hoverVel = 0;
-  await tween(.15, (k) => { medal.position.z = z0 + (medalSeat.z + 9 - z0) * k; }, easeOutCirc);       // straight out of the pocket
   placeVeil(); medalZoom = medalZoomNow = 1; qUser.identity(); spinVel.x = spinVel.y = 0;
-  camera.attach(medal);
-  const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), p1 = new THREE.Vector3(0, 0, -medalDist()), arc = p0.distanceTo(p1) * .07;
-  tween(.7, (k) => { veil.material.opacity = .5 * k; }, outQuint);
-  await tween(.8, (k) => {                           // to the middle, flipping once end over end
+  const v0 = veil.material.opacity;
+  tween(.7, (k) => { if (live()) veil.material.opacity = v0 + (.5 - v0) * k; }, outQuint);
+  if (medal.parent !== camera) {                     // in (or just above) its pocket: straight out first
+    medal.quaternion.identity();
+    const z0 = medal.position.z, z1 = medalSeat.z + 9;
+    await tween(.15 * Math.max(.3, clamp((z1 - z0) / 9)), (k) => { if (live()) medal.position.z = z0 + (z1 - z0) * k; }, easeOutCirc);
+    if (!live()) return;
+    camera.attach(medal);
+  }
+  const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), p1 = new THREE.Vector3(0, 0, -medalDist());
+  const pS = new THREE.Vector3(), qS = new THREE.Quaternion(); seatInCamera(pS, qS);
+  const frac = clamp(p0.distanceTo(p1) / Math.max(1, pS.distanceTo(p1)), .35, 1), arc = p0.distanceTo(p1) * .07;
+  const flip = frac > .6 ? Math.PI * 2 : 0;          // a full flip end over end, unless it's only a short way back
+  await tween(.8 * frac, (k) => {                    // to the middle
+    if (!live()) return;
     medal.position.lerpVectors(p0, p1, k);
     medal.position.y += Math.sin(Math.PI * k) * arc;
     medal.quaternion.slerpQuaternions(q0, qI, k);
-    qTmp.setFromAxisAngle(AX_X, Math.PI * 2 * (1 - k));   // about the art's own horizontal axis
+    qTmp.setFromAxisAngle(AX_X, flip * (1 - k));     // about the art's own horizontal axis
     medal.quaternion.multiply(qTmp);
   }, easeOutCirc);
+  if (!live()) return;
   medalT0 = performance.now(); medalState = 'out'; busy = false;
 }
 async function putBack(at = { x: 0, y: 0 }) {
-  busy = true; medalState = 'moving';
-  // flicked where it was tapped: an off-centre tap sets the axis (like pushing that edge), further out spins more
-  const off = Math.hypot(at.x, at.y), axis = off > .02 ? new THREE.Vector3(at.y, -at.x, 0).normalize() : AX_X.clone();
-  const turns = 2 + Math.round(clamp(off) * 2), qSpin = new THREE.Quaternion();
-  play('throw');                                     // the flick as it's sent home (its hit is right at the start)
-  const p0 = medal.position.clone(), q0 = medal.quaternion.clone();
-  const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), seat = new THREE.Matrix4(), pT = new THREE.Vector3(), qT = new THREE.Quaternion(), sT = new THREE.Vector3();
-  tween(.5, (k) => { veil.material.opacity = .5 * (1 - k); }, outQuint);
-  // it heads straight home, gathering speed, and drives into its pocket at full speed
-  await tween(.62, (k, t) => {
-    seat.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z);
-    lean.updateMatrixWorld(true); camera.updateMatrixWorld();
-    mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, seat));
-    mL.decompose(pT, qT, sT);
-    medal.position.lerpVectors(p0, pT, k);
-    medal.position.y += Math.sin(Math.PI * clamp(k)) * p0.distanceTo(pT) * .05;
-    medal.quaternion.slerpQuaternions(q0, qT, clamp(k));
-    qSpin.setFromAxisAngle(axis, Math.PI * 2 * turns * (1 - t));     // fast, ending exactly as it lands
-    medal.quaternion.premultiply(qSpin);
-  }, easeInCubic);
-  book.attach(medal);
+  const run = ++medalRun, live = () => run === medalRun;
+  busy = true; medalState = 'moving'; medalDir = 'in';
+  const v0 = veil.material.opacity;
+  tween(.5, (k) => { if (live()) veil.material.opacity = v0 * (1 - k); }, outQuint);
+  if (medal.parent === camera) {
+    // flicked where it was tapped: an off-centre tap sets the axis (like pushing that edge), further out spins more
+    const off = Math.hypot(at.x, at.y), axis = off > .02 ? new THREE.Vector3(at.y, -at.x, 0).normalize() : AX_X.clone();
+    const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), pT = new THREE.Vector3(), qT = new THREE.Quaternion(), qSpin = new THREE.Quaternion();
+    seatInCamera(pT, qT);
+    const frac = clamp(p0.distanceTo(pT) / Math.max(1, pT.distanceTo(new THREE.Vector3(0, 0, -medalDist()))), .4, 1);
+    const turns = Math.max(1, Math.round((2 + Math.round(clamp(off) * 2)) * frac));
+    play('throw');                                   // the flick as it's sent home (its hit is right at the start)
+    // it heads straight home, gathering speed, and drives into its pocket at full speed
+    await tween(.62 * frac, (k, t) => {
+      if (!live()) return;
+      seatInCamera(pT, qT);
+      medal.position.lerpVectors(p0, pT, k);
+      medal.position.y += Math.sin(Math.PI * clamp(k)) * p0.distanceTo(pT) * .05;
+      medal.quaternion.slerpQuaternions(q0, qT, clamp(k));
+      qSpin.setFromAxisAngle(axis, Math.PI * 2 * turns * (1 - t));   // fast, ending exactly as it lands
+      medal.quaternion.premultiply(qSpin);
+    }, easeInCubic);
+    if (!live()) return;
+    book.attach(medal);
+  } else if (medal.position.z > medalSeat.z + .05) { // only just out of the pocket: straight back down
+    const z0 = medal.position.z;
+    await tween(.1, (k) => { if (live()) medal.position.z = z0 + (medalSeat.z - z0) * k; }, easeInCubic);
+    if (!live()) return;
+  }
   medal.quaternion.identity(); medal.position.copy(medalSeat);
   play('medalin');                                                                                  // click
-  await tween(.22, (k) => { medal.position.z = medalSeat.z - .35 * Math.sin(Math.PI * k) * (1 - k); }, (k) => k);  // seats, with a little give
+  await tween(.22, (k) => { if (live()) medal.position.z = medalSeat.z - .35 * Math.sin(Math.PI * k) * (1 - k); }, (k) => k);  // seats, with a little give
+  if (!live()) return;
   medal.position.copy(medalSeat);
-  medalState = 'seated'; busy = false; setMode(medalFrom);
+  medalState = 'seated'; medalDir = null; busy = false; setMode(medalFrom);
+  settleAt = 0;                                      // back in the pocket: it can be taken again straight away
 }
 
 /* ---------------------------------------------------------------- pointer */
@@ -1459,6 +1491,11 @@ const pts = new Map();                               // pointers down (two = pin
 let pinch0 = 0;
 const v2 = new THREE.Vector2();
 const pinchDist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
+function hitMedalNow(e) {                            // wherever it is right now, mid-flight included
+  if (!medal) return false;
+  const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
+  return ray.intersectObject(medal, true).length > 0;
+}
 function hitMedal(e) {
   if (!medal || medalState !== 'seated' || !isOpen) return false;
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
@@ -1493,7 +1530,8 @@ stage.addEventListener('pointermove', (e) => {
 });
 stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  // the medal comes out the moment it is pressed, not on release
+  // the medal comes out the moment it is pressed, not on release (on its way home too: it turns round)
+  if (pts.size === 1 && mode === 'medal' && medalDir === 'in' && hitMedalNow(e)) { down = null; popMedal(); return; }
   if (pts.size === 1 && settled() && (mode === 'focus' || mode === 'free') && hitMedal(e)) { down = null; popMedal(); return; }
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
@@ -1516,8 +1554,9 @@ addEventListener('pointerup', (e) => {
   if (!down) return;
   const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t, multi = down.multi;
   down = null;
-  if (busy || multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
-  if (mode === 'medal') { if (medalState === 'out') putBack(ndc(e)); return; }
+  if (multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
+  if (mode === 'medal') { if (medalDir === 'out') putBack(ndc(e)); return; }    // out, or still on its way out
+  if (busy) return;
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
