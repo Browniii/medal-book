@@ -12,10 +12,12 @@ Run locally: `python -m http.server 8765 --directory site`
 ## Using it
 The book opens by itself to the spread, facing you; it leans toward your pointer. Tap once to turn and zoom it
 freely; tap the pages to return to the spread, or tap the cover to close it and open it again.
+Tap the medal in the yellow pocket to take it out: drag to turn it, scroll or pinch to zoom, tap to put it back.
 
 ## Credits
 - Background shader: "Ether" by nimitz (2014), https://www.shadertoy.com/view/MsjSW3, CC BY-NC-SA 3.0.
   Because of it, this project is non-commercial.
 - Sky light: "Kloofendal 48d Partly Cloudy", Poly Haven, CC0.
 - Book and page sounds: oxidvideos (Pixabay); trimmed and levelled.
+- Patch medal art: @KAFKELL.
 - three.js r170 (MIT), bundled in site/vendor/three.

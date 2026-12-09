@@ -149,7 +149,7 @@ for page, slots in (("L", SLOTS_L), ("R", SLOTS_R)):
         k = 0.8 * R_DISC / (rg["r"] - rg["t"] / 2)          # cover medallion -> this disc, symbol a little inside the rim
         sd = "".join(poly_d((np.asarray(p, float) - [rg["cx"], rg["cy"]]) * k + [cx, cy]) for p in sym[tribe]["paths"])
         discs.append((TRIBE_COLOUR[tribe], circle_d(cx, cy, R_DISC), sd))
-        slot_meta.append({"page": page, "d": d, "y": y, "sx": round(cx, 2), "ux": round(ux, 4), "uy": round(uy, 4)})
+        slot_meta.append({"page": page, "tribe": tribe, "d": d, "y": y, "sx": round(cx, 2), "ux": round(ux, 4), "uy": round(uy, 4)})
 
 # the logo, split at the gutter: the left glyph on the left sheet, the right glyph on the right
 Lg = g["logo"]

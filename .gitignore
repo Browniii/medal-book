@@ -2,6 +2,7 @@
 *.jpg
 *.jpeg
 *.png
+!site/medals/*.png
 /Side Images/
 /Summoning Circle Inner page/
 /sfx/

@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # stamp this deploy's version into every file reference, so browsers never show a stale copy
+      - run: sed -i "s/__BUILD__/${GITHUB_SHA::10}/g" site/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
