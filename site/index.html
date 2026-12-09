@@ -1000,6 +1000,7 @@ book.position.set(-gutterX, 0, D / 2);
 lean.add(book);
 scene.add(lean);
 const pageTargets = [], coverTargets = [];
+const pageFaces = { L: null, R: null };            // the two printed faces (the translations hang on them)
 let jointBack = null, jointFront = null;
 let shadow, halo;
 
@@ -1055,6 +1056,7 @@ async function build() {
   jointBack = jointMesh(0, 1, [jIn, jCap]); jointBack.position.set(x0, 0, -D / 2); book.add(jointBack);
   jointFront = jointMesh(0, -1, [jIn, jCap]); jointFront.position.set(0, 0, D); spineGroup.add(jointFront);
   pageTargets.push(rightStack, rightFace, leftStack, leftFace);
+  pageFaces.L = leftFace; pageFaces.R = rightFace;
   coverTargets.push(backBoard, spineMesh, frontBoard, jointBack, jointFront);
 
   // a soft shadow on the surface the open book lies on (seen from the front only)
@@ -1485,6 +1487,181 @@ async function putBack(at = { x: 0, y: 0 }) {
   settleAt = 0;                                      // back in the pocket: it can be taken again straight away
 }
 
+/* ---------------------------------------------------------------- translations of the script lines
+   Hover a line of script (tap it on a phone, in focus): a thin box is drawn round it, a scan runs along it, and a line
+   leads off to a panel floating a little above the page, where the translation types in one letter at a time. It's all
+   laid out in the page art's own coordinates and hung on the page itself, so it turns, leans and swings with the book.
+   The words live here. */
+const TRANSLATION_LABEL = 'TRANSLATION';
+const SCRIPT_LINES = [            // which page, the line's bounds in spread.svg units (2856 x 1790), what it says
+  { page: 'L', r: [175, 150, 474, 180], text: 'test' },
+  { page: 'L', r: [175, 204, 477, 234], text: 'test test test' },
+  { page: 'L', r: [175, 258, 376, 288], text: 'bla bla bla' },
+  { page: 'R', r: [2284, 1470, 2586, 1500], text: 'test test test' },     // the same three lines, in another order
+  { page: 'R', r: [2385, 1524, 2586, 1554], text: 'bla bla bla' },
+  { page: 'R', r: [2287, 1578, 2586, 1608], text: 'test' },
+];
+const ART = { w: 2856, h: 1790 };
+const TR = { up: 4.5, pad: 9, gap: 48, lead: 56, font: 36, px: 4, padX: 48, padY: 30, minW: 380, label: 17 };   // mm above the page; the rest in art units
+const TR_FONT = (px) => `500 ${px}px "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`;
+const TR_WHITE = 1.6;                                   // white that stays white through the tone mapping
+// a point on a printed page (or h mm above it), in that page face's own frame
+function artToFace(page, sx, sy, h = 0, out = new THREE.Vector3()) {
+  const left = page === 'L', u = sx / ART.w, v = 1 - sy / ART.h, xs = x0 + P.inset;
+  const x = left ? xs + P.W - u * SW : xs + u * SW - P.W - P.gap;
+  const zf = left ? D / 2 - T - PT : -D / 2 + T + PT;
+  return out.set(x, v * P.H - P.H / 2, zf + (left ? -1 : 1) * h);
+}
+const trMeasure = document.createElement('canvas').getContext('2d');
+function trLineMat(base = 1) {
+  const m = new THREE.LineBasicMaterial({ color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false });
+  m.userData.base = base; return m;
+}
+function trLines(n, mat) {                                // n segments, positions filled in each frame
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
+  const l = new THREE.LineSegments(g, mat); l.frustumCulled = false; l.renderOrder = 20; return l;
+}
+function trQuad(mat) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(8), 2));
+  g.setIndex([0, 2, 1, 1, 2, 3, 0, 1, 2, 1, 3, 2]);       // both sides: the left page's frame is mirrored
+  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = 21; return m;
+}
+const vA = new THREE.Vector3(), vB = new THREE.Vector3();
+function setSeg(attr, i, page, ax, ay, ah, bx, by, bh) {
+  artToFace(page, ax, ay, ah, vA); artToFace(page, bx, by, bh, vB);
+  attr.setXYZ(i * 2, vA.x, vA.y, vA.z); attr.setXYZ(i * 2 + 1, vB.x, vB.y, vB.z);
+}
+function setRect(lines, page, x0r, y0r, x1r, y1r, h) {     // four edges
+  const a = lines.geometry.attributes.position;
+  setSeg(a, 0, page, x0r, y0r, h, x1r, y0r, h); setSeg(a, 1, page, x1r, y0r, h, x1r, y1r, h);
+  setSeg(a, 2, page, x1r, y1r, h, x0r, y1r, h); setSeg(a, 3, page, x0r, y1r, h, x0r, y0r, h);
+  a.needsUpdate = true;
+}
+function setQuad(q, page, x0r, y0r, x1r, y1r, h, uv = [0, 1, 1, 0]) {   // corners TL TR BL BR; uv = [u0, v0(top), u1, v1(bottom)]
+  const a = q.geometry.attributes.position, t = q.geometry.attributes.uv;
+  [[x0r, y0r], [x1r, y0r], [x0r, y1r], [x1r, y1r]].forEach(([x, y], i) => { artToFace(page, x, y, h, vA); a.setXYZ(i, vA.x, vA.y, vA.z); });
+  t.setXY(0, uv[0], uv[1]); t.setXY(1, uv[2], uv[1]); t.setXY(2, uv[0], uv[3]); t.setXY(3, uv[2], uv[3]);
+  a.needsUpdate = true; t.needsUpdate = true;
+}
+function trBuild(line) {
+  const face = pageFaces[line.page]; if (!face) return null;
+  const pg = line.page, [a0, b0, a1, b1] = line.r, pad = TR.pad;
+  const box = [a0 - pad, b0 - pad, a1 + pad, b1 + pad];
+  // the panel clears the whole block of script, toward the middle of the page
+  const mine = SCRIPT_LINES.filter((l) => l.page === pg);
+  const blk = [Math.min(...mine.map((l) => l.r[0])) - pad, Math.min(...mine.map((l) => l.r[1])) - pad, Math.max(...mine.map((l) => l.r[2])) + pad, Math.max(...mine.map((l) => l.r[3])) + pad];
+  const dx = Math.sign((pg === 'L' ? ART.w * .25 : ART.w * .75) - (a0 + a1) / 2) || 1, dy = Math.sign(ART.h / 2 - (b0 + b1) / 2) || 1;
+  // its size from its words
+  const words = line.text.toUpperCase().split('\n'), fpx = TR.font * TR.px;
+  trMeasure.font = TR_FONT(fpx); trMeasure.letterSpacing = `${fpx * .08}px`;
+  const tw = Math.max(...words.map((w) => trMeasure.measureText(w).width)) / TR.px, lh = TR.font * 1.4;
+  const pw = Math.max(TR.minW, tw + TR.padX * 2), ph = words.length * lh + TR.padY * 2;
+  const cx = dx > 0 ? blk[2] - TR.lead : blk[0] + TR.lead, cy = dy > 0 ? blk[3] + TR.gap : blk[1] - TR.gap;
+  const panel = [dx > 0 ? cx : cx - pw, dy > 0 ? cy : cy - ph, dx > 0 ? cx + pw : cx, dy > 0 ? cy + ph : cy];
+  const from = [dx > 0 ? box[2] : box[0], dy > 0 ? box[3] : box[1]];
+  // the panel's face: drawn on a canvas, redrawn as each letter arrives
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(pw * TR.px); cv.height = Math.ceil(ph * TR.px);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const lcv = document.createElement('canvas'), lpx = TR.label * TR.px; const lctx = lcv.getContext('2d');
+  lctx.font = TR_FONT(lpx); lctx.letterSpacing = `${lpx * .12}px`;
+  const lw = (lctx.measureText(TRANSLATION_LABEL).width + lpx) / TR.px, lhh = TR.label * 1.5;
+  lcv.width = Math.ceil(lw * TR.px); lcv.height = Math.ceil(lhh * TR.px);
+  lctx.font = TR_FONT(lpx); lctx.letterSpacing = `${lpx * .12}px`; lctx.fillStyle = '#fff'; lctx.textBaseline = 'middle'; lctx.fillText(TRANSLATION_LABEL, 0, lcv.height / 2);
+  const ltex = new THREE.CanvasTexture(lcv); ltex.colorSpace = THREE.SRGBColorSpace;
+  const quadMat = (map, base = 1) => { const m = new THREE.MeshBasicMaterial({ map, color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }); m.userData.base = base; return m; };
+  const o = {
+    line, pg, box, panel, from, to: [cx, cy], dx, dy, pw, ph, lw, lhh, words, lh, cv, typed: -1,
+    group: new THREE.Group(),
+    rect: trLines(4, trLineMat()), scan: trLines(1, trLineMat()), lead: trLines(1, trLineMat(.9)), border: trLines(4, trLineMat()),
+    sweep: trQuad(new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide })),
+    face: trQuad(quadMat(tex)), label: trQuad(quadMat(ltex, .7)),
+    t0: performance.now(), hideT0: 0,
+  };
+  o.sweep.material.userData.base = .12;
+  o.group.add(o.sweep, o.rect, o.scan, o.lead, o.face, o.border, o.label);
+  face.add(o.group);
+  return o;
+}
+function trDraw(o, n) {                                  // the panel with its first n letters (and a cursor while typing)
+  const ctx = o.cv.getContext('2d'), W2 = o.cv.width, H2 = o.cv.height, fpx = TR.font * TR.px;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W2, H2);
+  ctx.font = TR_FONT(fpx); ctx.letterSpacing = `${fpx * .08}px`; ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  let left = n;
+  const total = o.words.reduce((a, w) => a + w.length, 0);
+  o.words.forEach((w, i) => {
+    const full = ctx.measureText(w).width, shown = w.slice(0, Math.max(0, Math.min(w.length, left))); left -= w.length;
+    const x = (W2 - full) / 2, y = (TR.padY + o.lh * (i + .5)) * TR.px;
+    ctx.fillText(shown, x, y);
+    if (n < total && left < 0 && left + w.length >= 0) {       // the cursor, after the last letter typed
+      const cxp = x + ctx.measureText(shown).width + fpx * .06;
+      ctx.fillRect(cxp, y - fpx * .42, fpx * .5, fpx * .84);
+    }
+  });
+  o.face.material.map.needsUpdate = true;
+}
+const trList = [];
+let trWant = null;
+function trSet(line) {                                    // show this line's translation (null: none)
+  if (trWant === line) return;
+  trWant = line;
+  for (const o of trList) if (!o.hideT0) o.hideT0 = performance.now();
+  if (line) { const o = trBuild(line); if (o) trList.push(o); }
+}
+function trDispose(o) {
+  o.group.removeFromParent();
+  o.group.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); } });
+}
+const ease01 = (a, b, t) => clamp((t - a) / (b - a));
+function trUpdate(now) {
+  if (trWant && !(mode === 'focus' || mode === 'free') ) trSet(null);   // the medal out, a move, the book closing: away
+  for (let i = trList.length - 1; i >= 0; i--) {
+    const o = trList[i], t = (now - o.t0) / 1000, pg = o.pg;
+    const fade = o.hideT0 ? 1 - clamp((now - o.hideT0) / 160) : 1;
+    if (fade <= 0) { trDispose(o); trList.splice(i, 1); continue; }
+    const [bx0, by0, bx1, by1] = o.box, [px0, py0, px1, py1] = o.panel;
+    // 1. the box draws in, settling onto the line
+    const kb = outQuint(ease01(0, .22, t)), grow = (1 - kb) * 10;
+    setRect(o.rect, pg, bx0 - grow, by0 - grow, bx1 + grow, by1 + grow, .06);
+    o.rect.material.opacity = kb * fade;
+    // 2. a scan runs along the line, leaving a faint wash that fades
+    const ks = inOutSine(ease01(.08, .46, t)), sx = bx0 + (bx1 - bx0) * ks;
+    setSeg(o.scan.geometry.attributes.position, 0, pg, sx, by0, .08, sx, by1, .08); o.scan.geometry.attributes.position.needsUpdate = true;
+    o.scan.material.opacity = (t > .08 && t < .5 ? 1 : 0) * fade;
+    setQuad(o.sweep, pg, bx0, by0, Math.max(bx0 + .01, sx), by1, .04);
+    o.sweep.material.opacity = .12 * (ks > 0 ? 1 : 0) * (1 - ease01(.5, .9, t)) * fade;
+    // 3. the leader rises off the page to where the panel will be
+    const kl = outQuint(ease01(.4, .62, t));
+    const [fx, fy] = o.from, [tx, ty] = o.to;
+    setSeg(o.lead.geometry.attributes.position, 0, pg, fx, fy, .06, fx + (tx - fx) * kl, fy + (ty - fy) * kl, .06 + (TR.up - .06) * kl);
+    o.lead.geometry.attributes.position.needsUpdate = true;
+    o.lead.material.opacity = (kl > 0 ? .9 : 0) * fade;
+    // 4. the panel opens from the leader's end, away from the text
+    const kp = outQuint(ease01(.56, .78, t)), hcur = Math.max(.5, (py1 - py0) * kp);
+    const ry0 = o.dy > 0 ? py0 : py1 - hcur, ry1 = o.dy > 0 ? py0 + hcur : py1;
+    const vis = hcur / (py1 - py0);
+    setQuad(o.face, pg, px0, ry0, px1, ry1, TR.up, o.dy > 0 ? [0, 1, 1, 1 - vis] : [0, vis, 1, 0]);
+    setRect(o.border, pg, px0, ry0, px1, ry1, TR.up + .02);
+    o.face.material.opacity = (kp > 0 ? .94 : 0) * fade; o.border.material.opacity = (kp > 0 ? 1 : 0) * fade;
+    // 5. then the words, one letter at a time, and the label under it
+    const total = o.words.reduce((a, w) => a + w.length, 0), n = Math.min(total, Math.floor(Math.max(0, t - .74) / .034));
+    if (n !== o.typed) { o.typed = n; trDraw(o, n); }
+    const kL = ease01(.8, 1.05, t), ly0 = py1 + 8;
+    setQuad(o.label, pg, px0, ly0, px0 + o.lw, ly0 + o.lhh, TR.up);
+    o.label.material.opacity = .7 * kL * fade;
+  }
+}
+// the script line under the pointer, if it's in sight (not under the cover, not behind the medal)
+function trLineAt(e) {
+  if (!isOpen || medalState !== 'seated' || !pageFaces.L) return null;
+  const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
+  const h = ray.intersectObjects([...coverTargets, pageFaces.L, pageFaces.R, ...(medal ? medal.children : [])], false)[0];
+  if (!h || !h.uv || (h.object !== pageFaces.L && h.object !== pageFaces.R)) return null;
+  const pg = h.object === pageFaces.L ? 'L' : 'R', sx = h.uv.x * ART.w, sy = (1 - h.uv.y) * ART.h, m = TR.pad + 4;
+  return SCRIPT_LINES.find((l) => l.page === pg && sx > l.r[0] - m && sx < l.r[2] + m && sy > l.r[1] - m && sy < l.r[3] + m) || null;
+}
+
 /* ---------------------------------------------------------------- pointer */
 const stage = $('#stage');
 const ray = new THREE.Raycaster();
@@ -1540,6 +1717,7 @@ stage.addEventListener('pointermove', (e) => {
   if (p) { p.x = e.clientX; p.y = e.clientY; }
   if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || (down && !gyroOn))) aimAt(e);
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
+  if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) trSet(trLineAt(e));
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free' || mode === 'moving')) {
     over = (mode === 'moving' || settled()) && hitMedal(e);
     document.body.classList.toggle('over', over);
@@ -1556,6 +1734,7 @@ stage.addEventListener('pointerdown', (e) => {
   if (!down) down = { x: e.clientX, y: e.clientY, t: performance.now(), multi: pts.size > 1 };
   if (e.pointerType !== 'mouse' && mode === 'focus' && settled() && !gyroOn) aimAt(e);
 });
+stage.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') trSet(null); });
 stage.addEventListener('wheel', (e) => {
   if (mode !== 'medal') return;
   e.preventDefault();
@@ -1578,7 +1757,10 @@ addEventListener('pointerup', (e) => {
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
   const outside = hit && coverTargets.includes(hit.object) && hit.object !== jointBack && hit.object !== jointFront && hit.face && hit.face.materialIndex === 0;
-  if (mode === 'focus' || viewMove === 'focus') { if (!hit) { play('tap'); toFree(); } return; }   // only a tap off the book leaves focus
+  if (mode === 'focus' || viewMove === 'focus') {    // only a tap off the book leaves focus; on a phone a tap on a line of script translates it
+    if (!hit) { trSet(null); play('tap'); toFree(); } else if (e.pointerType !== 'mouse') trSet(trLineAt(e));
+    return;
+  }
   if ((mode !== 'free' && viewMove !== 'free') || !hit) return;
   play('tap');
   if (!isOpen) openBook();
@@ -1652,6 +1834,7 @@ function frame(now) {
     medal.quaternion.copy(qUser).multiply(qFace).multiply(qSway);
     medal.position.set(0, Math.sin(t * 1.3) * .35 * idleK, -medalDist() * medalZoomNow);
   }
+  trUpdate(now);
   if (post) post.u.uFocus.value = medal && medal.parent === camera ? -medal.position.z : camera.position.distanceTo(controls.target);
   draw();
   requestAnimationFrame(frame);
