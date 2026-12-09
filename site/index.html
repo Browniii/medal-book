@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a1418">
+<title>Medal Book</title>
+<!-- Background: "Ether" by nimitz (2014), https://www.shadertoy.com/view/MsjSW3,
+     licensed CC BY-NC-SA 3.0 (non-commercial, attribution, share-alike).
+     Sky light: "Kloofendal 48d Partly Cloudy" by Poly Haven, CC0. -->
+<style>
+/* Everything on screen comes from the book itself. No text, no buttons:
+   the book opens by itself; tap it to close or open it again; drag to turn, pinch or scroll to zoom. */
+:root {
+  --foil: linear-gradient(100deg, #a47a1c, #d6ba68 16%, #e8d68e 30%, #c8a042 42%, #d6ba68 56%, #e8d68e 68%, #c8a042 82%, #a47a1c);
+  --stamp: drop-shadow(0 1px 0 rgba(42, 3, 6, .85));
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --ease-io: cubic-bezier(.7, 0, .2, 1);
+  --ease-exit: cubic-bezier(.7, 0, .8, .3);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: #05080a; }
+body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+
+#bg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.6s var(--ease); }
+body.bg-on #bg { opacity: 1; }
+/* a soft vignette so the book always sits in the brightest, calmest part */
+#vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(130% 95% at 50% 48%, transparent 40%, rgba(0, 0, 0, .55) 100%); }
+
+/* the book only appears once the loader has gone */
+#stage { position: fixed; inset: 0; touch-action: none; opacity: 0; transition: opacity 1s var(--ease); }
+body.show #stage { opacity: 1; }
+body.free #stage { cursor: grab; }
+body.free #stage.drag { cursor: grabbing; }
+#stage canvas { display: block; width: 100%; height: 100%; outline: none; }
+
+/* loader: the spine's script, stamped in glyph by glyph over a foil rule */
+#loader { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; }
+#loader .wrap { width: min(62vw, 300px); }
+#loader svg { display: block; width: 100%; height: auto; overflow: visible; filter: var(--stamp); }
+#loader path { opacity: 0; transform: translateY(5px); transform-box: fill-box; animation: stamp .6s var(--ease) forwards; }
+@keyframes stamp { to { opacity: 1; transform: none; } }
+#loader .rule { position: relative; height: 6px; margin-top: 16px; overflow: hidden; }
+#loader .rule::before, #loader .rule::after { content: ""; position: absolute; left: 0; right: 0; background: var(--foil);
+  transform: scaleX(0); animation: draw 1s var(--ease) .15s forwards; }
+#loader .rule::before { top: 0; height: 3px; } #loader .rule::after { bottom: 0; height: 1px; }
+@keyframes draw { to { transform: scaleX(1); } }
+#loader .sheen { position: absolute; top: 0; bottom: 0; width: 30%; left: -30%; z-index: 1;
+  background: linear-gradient(90deg, transparent, rgba(255, 248, 220, .85), transparent); mix-blend-mode: screen;
+  animation: sheen 1.6s var(--ease-io) 1s infinite; }
+@keyframes sheen { to { transform: translateX(433%); } }
+#loader.out { opacity: 0; transform: translateY(-6px); transition: opacity .45s var(--ease-exit), transform .45s var(--ease-exit); }
+
+/* no WebGL: the flat spread instead */
+#flat { position: fixed; inset: 0; display: none; place-items: center; padding: 6vh 4vw; background: #120a09; }
+#flat img { max-width: 100%; max-height: 100%; filter: drop-shadow(0 20px 30px rgba(0, 0, 0, .6)); }
+body.no-gl #flat { display: grid; } body.no-gl #loader { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; }
+}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<div id="vignette"></div>
+<div id="stage"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs><linearGradient id="foil" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#e8d68e"/><stop offset=".45" stop-color="#d6ba68"/><stop offset=".75" stop-color="#c8a042"/><stop offset="1" stop-color="#a47a1c"/>
+  </linearGradient></defs>
+</svg>
+<div id="loader" aria-hidden="true"><div class="wrap"><svg id="glyphs"></svg><div class="rule"><span class="sheen"></span></div></div></div>
+<div id="flat"><img src="textures/spread.svg" alt=""></div>
+
+<!-- ============================================================ background: Ether (nimitz) -->
+<script>
+(() => {
+  const c = document.getElementById('bg');
+  const gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'low-power' });
+  if (!gl) return;
+  const VS = `#version 300 es
+in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
+  // Ether by nimitz 2014 (twitter: @stormoid) https://www.shadertoy.com/view/MsjSW3
+  // License Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported License
+  // Ported to WebGL2: centred for any aspect ratio, a light vignette added.
+  const FS = `#version 300 es
+precision highp float;
+uniform float iTime; uniform vec2 iResolution; out vec4 fragColor;
+#define t iTime
+mat2 m(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+float map(vec3 p){
+  p.xz *= m(t * 0.4); p.xy *= m(t * 0.3);
+  vec3 q = p * 2. + t;
+  return length(p + vec3(sin(t * 0.7))) * log(length(p) + 1.) + sin(q.x + sin(q.z + sin(q.y))) * 0.5 - 1.;
+}
+void main(){
+  vec2 uv = gl_FragCoord.xy / iResolution.xy;
+  vec2 p = gl_FragCoord.xy / iResolution.y - vec2(.5 * iResolution.x / iResolution.y, .5);
+  vec3 cl = vec3(0.);
+  float d = 2.5;
+  for (int i = 0; i <= 5; i++) {
+    vec3 q2 = vec3(0, 0, 5.) + normalize(vec3(p, -1.)) * d;
+    float rz = map(q2);
+    float f = clamp((rz - map(q2 + .1)) * 0.5, -.1, 1.);
+    vec3 l = vec3(0.1, 0.3, .4) + vec3(5., 2.5, 3.) * f;
+    cl = cl * l + smoothstep(2.5, .0, rz) * .7 * l;
+    d += min(rz, 1.);
+  }
+  cl *= (1. - .45 * dot(uv - .5, uv - .5) * 2.) * .8;
+  fragColor = vec4(cl, 1.);
+}`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return;
+  gl.useProgram(pr);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const uT = gl.getUniformLocation(pr, 'iTime'), uR = gl.getUniformLocation(pr, 'iResolution');
+  const SCALE = 0.5;                      // half resolution: it's soft by nature, and it leaves the GPU to the book
+  const size = () => { c.width = Math.max(2, Math.round(innerWidth * SCALE)); c.height = Math.max(2, Math.round(innerHeight * SCALE)); gl.viewport(0, 0, c.width, c.height); };
+  size(); addEventListener('resize', size);
+  const t0 = performance.now();
+  const loop = (now) => { gl.uniform1f(uT, (now - t0) / 1000); gl.uniform2f(uR, c.width, c.height); gl.drawArrays(gl.TRIANGLES, 0, 3); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+  requestAnimationFrame(() => document.body.classList.add('bg-on'));
+})();
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+
+const $ = (s) => document.querySelector(s);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const outQuint = (k) => 1 - Math.pow(1 - k, 5);
+const inOut = (k) => (k < .5 ? 8 * k ** 4 : 1 - Math.pow(-2 * k + 2, 4) / 2);
+const inOutSine = (k) => -(Math.cos(Math.PI * k) - 1) / 2;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const coarse = matchMedia('(pointer: coarse)').matches;
+
+/* ---------------------------------------------------------------- measurements (mm) */
+const B = await (await fetch('book.json')).json();
+const H = B.H, W = B.W, D = B.D, A = B.face, R = B.spineR, T = B.board, h = H / 2;
+const P = B.page;                       // the sheets: W x H, inset from the hinge, gutter between them, medal slots
+const SW = 2 * P.W + P.gap;             // spread width
+const x0 = -W / 2 + R;                  // where the boards meet the spine's round-over
+const x1 = W / 2;                       // fore-edge
+const BEV = 0.45;                       // softened board edges
+const PT = (D - 2 * T) / 2 - 0.15;      // each half of the sheet stack: together they fill the case
+const OPEN_W = 2 * A + D;               // the open book, cover edge to cover edge
+const gutterX = x0 - D / 2;             // centre of the open spread
+const POCKET = { ledge: 0.7, floor: 1.9 };   // depth of the rim ledge and of the medal floor (mm)
+
+/* ---------------------------------------------------------------- loader glyphs */
+{
+  const g = $('#glyphs');
+  g.setAttribute('viewBox', B.script.viewBox);
+  g.setAttribute('fill', 'url(#foil)');
+  g.innerHTML = B.script.paths.map((d, i) => `<path d="${d}" style="animation-delay:${i * 55}ms"/>`).join('');
+}
+
+/* ---------------------------------------------------------------- sound: trimmed clips, all at 7% */
+const VOLUME = 0.07;
+const AC = window.AudioContext || window.webkitAudioContext;
+let actx = null, master = null;
+const clips = {};
+async function loadSounds() {
+  if (!AC) return;
+  actx = new AC();
+  master = actx.createGain(); master.gain.value = VOLUME; master.connect(actx.destination);
+  actx.resume().catch(() => {});
+  await Promise.all(['chime', 'open', 'close'].map(async (n) => {
+    try { clips[n] = await actx.decodeAudioData(await (await fetch(`sfx/${n}.mp3`)).arrayBuffer()); } catch (e) { /* silent */ }
+  }));
+}
+let missed = null;                                  // a sound the browser held back: { name, at }
+function play(name, delay = 0) {
+  if (!actx || !clips[name]) return;
+  if (actx.state !== 'running') {                   // still locked: keep it, and try anyway (allowed on repeat visits)
+    missed = { name, at: performance.now() + delay * 1000 };
+    actx.resume().catch(() => {});
+    return;
+  }
+  const s = actx.createBufferSource(); s.buffer = clips[name]; s.connect(master);
+  s.start(actx.currentTime + delay);
+}
+// browsers keep sound locked until the first click, tap or key on the page: unlock on the first one, and
+// play the sound that was held back if it belongs to what is still on screen (the last few seconds)
+function unlock() {
+  if (!actx || actx.state === 'running') return;
+  actx.resume().then(() => {
+    if (missed && performance.now() - missed.at < 2600) play(missed.name);
+    missed = null;
+  }).catch(() => {});
+}
+for (const ev of ['pointerdown', 'pointerup', 'touchend', 'keydown', 'click']) addEventListener(ev, unlock, { passive: true, capture: true });
+const soundsReady = loadSounds();
+
+/* ---------------------------------------------------------------- renderer */
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+} catch (e) { document.body.classList.add('no-gl'); throw e; }
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.08;
+$('#stage').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+
+/* open sky: a real HDR sky (sun, clouds, ground) for reflections and soft fill, plus the sun itself */
+async function skyEnvironment() {
+  const hdr = await new RGBELoader().loadAsync('env/sky_1k.hdr');
+  hdr.mapping = THREE.EquirectangularReflectionMapping;
+  const env = pmrem.fromEquirectangular(hdr).texture;
+  hdr.dispose();
+  return env;
+}
+/* fallback if the sky can't load: a bright studio dome with softboxes */
+function studio() {
+  const s = new THREE.Scene();
+  const dome = new THREE.SphereGeometry(60, 48, 24), cols = [], p = dome.attributes.position;
+  const top = new THREE.Color().setRGB(1.6, 1.5, 1.4), mid = new THREE.Color().setRGB(.6, .55, .5), low = new THREE.Color().setRGB(.12, .1, .09), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const y = p.getY(i) / 60; y > 0 ? c.lerpColors(mid, top, Math.pow(y, .8)) : c.lerpColors(mid, low, Math.min(1, -y * 2.2)); cols.push(c.r, c.g, c.b); }
+  dome.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  s.add(new THREE.Mesh(dome, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  return pmrem.fromScene(s, 0.015).texture;
+}
+
+// the sun goes in first: the holographic shader takes its glints from directional light 0
+const sun = new THREE.DirectionalLight(0xfff2de, 2.1);
+sun.position.set(-240, 460, 420);
+scene.add(sun);
+const camera = new THREE.PerspectiveCamera(26, 1, 10, 8000);
+scene.add(camera);
+const fill = new THREE.DirectionalLight(0xe8f0ff, 0.35);        // sky bounce that rides with the camera
+fill.position.set(120, 80, 400);
+camera.add(fill);
+
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+const maxTex = renderer.capabilities.maxTextureSize;
+
+/* ---------------------------------------------------------------- textures */
+async function rasterSVG(url, pxH) {
+  const src = await (await fetch(url)).text();
+  const [, vw, vh] = src.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/).map(Number);
+  let pxW = Math.round(vw / vh * pxH);
+  if (pxW > maxTex) { pxH = Math.floor(pxH * maxTex / pxW); pxW = maxTex; }
+  pxH = Math.min(pxH, maxTex);
+  const sized = src.replace('<svg ', `<svg width="${pxW}" height="${pxH}" `);
+  const url2 = URL.createObjectURL(new Blob([sized], { type: 'image/svg+xml' }));
+  const img = new Image(); img.src = url2; await img.decode();
+  const c = document.createElement('canvas'); c.width = pxW; c.height = pxH;
+  c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, pxW, pxH);
+  URL.revokeObjectURL(url2);
+  return c;
+}
+
+function blurred(canvas, px) {
+  const m = document.createElement('canvas'); m.width = canvas.width; m.height = canvas.height;
+  const ctx = m.getContext('2d'); ctx.filter = `blur(${px}px)`; ctx.drawImage(canvas, 0, 0);   // filter ignored where unsupported
+  return m;
+}
+
+/* covers, from the art's own colours: foil (G/R about .89) vs cloth (about .37).
+   R = height (the foil sits pressed into the cloth), G = roughness, B = metalness. */
+function coverMaps(c) {
+  const src = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  const out = new ImageData(c.width, c.height), o = out.data;
+  let s = 1234567;
+  for (let i = 0; i < src.length; i += 4) {
+    const k = clamp((src[i + 1] / (src[i] + 1) - .55) / .25);
+    s = (s * 16807) % 2147483647;
+    o[i] = 255 - k * 150;
+    o[i + 1] = (1 - k) * 232 + k * (64 + (s / 2147483647 - .5) * 40);
+    o[i + 2] = k * 255;
+    o[i + 3] = 255;
+  }
+  const raw = document.createElement('canvas'); raw.width = c.width; raw.height = c.height;
+  raw.getContext('2d').putImageData(out, 0, 0);
+  return blurred(raw, .8);
+}
+
+/* paper: short fibres, lighter and darker than the sheet, on a neutral grey (128 = no change) */
+function paperFibres(w, hgt, pxmm) {
+  const c = document.createElement('canvas'); c.width = w; c.height = hgt;
+  const ctx = c.getContext('2d'), r = rng(77);
+  ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, w, hgt);
+  const n = Math.round(w * hgt / 260);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < n; i++) {
+    const x = r() * w, y = r() * hgt, len = (.4 + r() * 1.8) * pxmm, a = r() * Math.PI, bend = (r() - .5) * len * .6;
+    const lit = r() < .5;
+    ctx.strokeStyle = lit ? `rgba(255,255,255,${.1 + r() * .22})` : `rgba(0,0,0,${.1 + r() * .25})`;
+    ctx.lineWidth = .5 + r() * .9;
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + Math.cos(a) * len / 2 - Math.sin(a) * bend, y + Math.sin(a) * len / 2 + Math.cos(a) * bend, x + Math.cos(a) * len, y + Math.sin(a) * len);
+    ctx.stroke();
+  }
+  // a faint cloudy formation under the fibres
+  const img = ctx.getImageData(0, 0, w, hgt), d = img.data, cell = Math.max(8, Math.round(pxmm * 3)), gw = Math.ceil(w / cell) + 2, gh = Math.ceil(hgt / cell) + 2, grid = new Float32Array(gw * gh);
+  for (let i = 0; i < grid.length; i++) grid[i] = (r() - .5) * 18;
+  for (let y = 0; y < hgt; y++) {
+    const gy = y / cell, y0 = Math.floor(gy), fy = gy - y0;
+    for (let x = 0; x < w; x++) {
+      const gx = x / cell, x0 = Math.floor(gx), fx = gx - x0, i0 = y0 * gw + x0;
+      const v = (grid[i0] * (1 - fx) + grid[i0 + 1] * fx) * (1 - fy) + (grid[i0 + gw] * (1 - fx) + grid[i0 + gw + 1] * fx) * fy, i = (y * w + x) * 4;
+      d[i] += v; d[i + 1] += v; d[i + 2] += v;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+/* the spread: R = height (line art carved in, medal symbols raised), G = line-art mask, B = medal mask.
+   The masks drive the holographic layer. */
+function spreadMaps(c) {
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const fib = paperFibres(c.width, c.height, c.width / SW);
+  const fd = fib.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  const src = ctx.getImageData(0, 0, c.width, c.height).data;
+  // the fibres show in the printed colour too, gently (soft light leaves the 128 grey untouched)
+  ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = .55; ctx.drawImage(fib, 0, 0); ctx.restore();
+  const out = new ImageData(c.width, c.height), o = out.data;
+  for (let i = 0; i < src.length; i += 4) {
+    const r = src[i], g = src[i + 1], b = src[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const sat = mx ? (mx - mn) / mx : 0, lum = (r + g + b) / 765;
+    const line = sat < .2 ? clamp((lum - .45) / .3) : 0;
+    const medal = clamp((sat - .3) / .2) * clamp((mx - 70) / 50);
+    o[i] = 150 - line * 95 + medal * 25 + (fd[i] - 128) * .55 * (1 - medal);
+    o[i + 1] = line * 255;
+    o[i + 2] = medal * 255;
+    o[i + 3] = 255;
+  }
+  // the black symbol inside each medal stands proud of the medal
+  const pxmm = c.width / SW, rr = P.disc * pxmm;
+  for (const q of P.slots) {
+    const cx = q.sx * pxmm, cy = q.y * pxmm;
+    for (let y = Math.floor(cy - rr); y <= cy + rr; y++) for (let x = Math.floor(cx - rr); x <= cx + rr; x++) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 > (rr - 1.5) ** 2) continue;
+      const i = (y * c.width + x) * 4;
+      if (src[i] + src[i + 1] + src[i + 2] < 150) { o[i] = 235; o[i + 2] = 0; }
+    }
+  }
+  const raw = document.createElement('canvas'); raw.width = c.width; raw.height = c.height;
+  raw.getContext('2d').putImageData(out, 0, 0);
+  return blurred(raw, .7);
+}
+
+function tex(canvas, color = true) {
+  const t = new THREE.CanvasTexture(canvas);
+  if (color) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = maxAniso;
+  return t;
+}
+
+function foilMaterial(canvas) {
+  const maps = tex(coverMaps(canvas), false);
+  return new THREE.MeshStandardMaterial({
+    map: tex(canvas), roughnessMap: maps, metalnessMap: maps, bumpMap: maps, bumpScale: 1.6, roughness: 1, metalness: 1,
+  });
+}
+
+/* Holographic layer for the spread, added on top of normal lighting (MeshStandardMaterial patched).
+   Built from what holo foil actually does: a diffraction grating splits light into a spectrum whose
+   colour depends on the angle between the light, the surface and the eye. Here: rainbow bands that
+   slide with the viewing angle (concentric on the medals, like a pressed disc; diagonal on the line
+   art), brightest where the sun's reflection lands, plus glitter cells that flash on and off as the
+   angle changes. Masks come from the art: line art = silver holo, medals = rainbow over their colour. */
+const HOLO_PARS = /* glsl */`
+uniform sampler2D holoMap; uniform vec2 uSize; uniform vec2 uSlots[8]; uniform float uHolo; uniform vec2 uR;
+vec3 holoHue(float x) { return clamp(abs(fract(x + vec3(0., 2. / 3., 1. / 3.)) * 6. - 3.) - 1., 0., 1.); }
+float holoHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+`;
+const HOLO_MAIN = /* glsl */`
+#ifdef USE_MAP
+{
+  vec4 hm = texture2D(holoMap, vMapUv);
+  float wLine = hm.g, wMedal = hm.b;
+  if (wLine + wMedal > 0.004) {
+    vec3 V = normalize(vViewPosition);
+    vec3 N = normalize(normal);
+    vec2 p = vec2(vMapUv.x, 1.0 - vMapUv.y) * uSize;          // mm across the spread
+    float best = 1e9; vec2 rv = vec2(0.);
+    for (int i = 0; i < 8; i++) { vec2 dd = p - uSlots[i]; float l = dot(dd, dd); if (l < best) { best = l; rv = dd; } }
+    float r = sqrt(best);
+    wLine *= 1. - step(uR.x - .4, r) * (1. - smoothstep(uR.y + .1, uR.y + .6, r));   // pocket floors stay plain white
+    vec3 Ng = normalize(vNormal);
+    // a key light just above-left of the camera: as the page leans, its reflection sweeps across the foil
+    vec3 Lk = normalize(vec3(-.28, .42, 1.));
+    vec3 Rf = reflect(-V, N), Rg = reflect(-V, Ng);
+    float glint = pow(max(dot(Rf, Lk), 0.), 26.);
+    float sweep = pow(max(dot(Rg, Lk), 0.), 6.);
+    float ndv = clamp(dot(Ng, V), 0., 1.);
+    float tilt = dot(Ng.xy, vec2(7., 4.5)) + dot(V.xy, vec2(1.4, .9));
+    vec3 cM = holoHue(r * .2 + tilt * 1.6 + ndv * 1.2 + atan(rv.y, rv.x) * .16);
+    vec3 cL = holoHue((p.x * .8 + p.y) * .022 + tilt * 1.8 + ndv * 1.5);
+    vec2 cell = floor(p * 5.);
+    float seed = holoHash(cell);
+    float flash = holoHash(cell + floor(Rg.xy * 40. + Ng.xy * 90.) * 7.31);
+    float flake = step(.9, seed) * smoothstep(.8, 1., flash);
+    // line art: silver foil that takes the rainbow; medals: their own colour, a clear rainbow sheen on top
+    diffuseColor.rgb *= mix(vec3(1.), .35 + .9 * cL, wLine * .8);
+    vec3 holo = wMedal * (cM * (.03 + .55 * sweep + 1.2 * glint) + flake * (.25 + 1.8 * sweep) * holoHue(seed * 3. + tilt))
+              + wLine * (cL * (.06 + .7 * sweep + 1.6 * glint) + flake * (.4 + 1.5 * sweep) * cL);
+    totalEmissiveRadiance += holo * uHolo;
+  }
+}
+#endif
+`;
+function holoSheetMaterial(spreadCanvas) {
+  const maps = tex(spreadMaps(spreadCanvas), false);
+  const m = new THREE.MeshStandardMaterial({ map: tex(spreadCanvas), bumpMap: maps, bumpScale: 1.5, roughness: .62, vertexColors: true });
+  const slots = P.slots.map((q) => new THREE.Vector2(q.sx, q.y));
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, { holoMap: { value: maps }, uSize: { value: new THREE.Vector2(SW, P.H) }, uSlots: { value: slots }, uHolo: { value: 1 }, uR: { value: new THREE.Vector2(P.disc, P.pocket) } });
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + HOLO_PARS)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + HOLO_MAIN);
+  };
+  return m;
+}
+
+function rng(seed) { let s = seed; return () => ((s = (s * 16807) % 2147483647) / 2147483647); }
+
+function clothTile(base, seed) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const ctx = c.getContext('2d'); ctx.fillStyle = base; ctx.fillRect(0, 0, 128, 128);
+  const img = ctx.getImageData(0, 0, 128, 128), d = img.data, r = rng(seed);
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+    const i = (y * 128 + x) * 4, n = (r() - .5) * 22 + (y % 3 === 0 ? -6 : 0) + (x % 3 === 0 ? 3 : 0);
+    d[i] += n; d[i + 1] += n * .5; d[i + 2] += n * .5;
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = tex(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+
+/* inside of a board: charcoal lining paper, with the red cloth turned in along the three outer edges */
+function liningTexture() {
+  const pxmm = 6, c = document.createElement('canvas');
+  c.width = Math.round(A * pxmm); c.height = Math.round(H * pxmm);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#7a2b2c'; ctx.fillRect(0, 0, c.width, c.height);
+  const turn = 3.6 * pxmm;
+  ctx.fillStyle = '#232224'; ctx.fillRect(0, turn, c.width - turn, c.height - 2 * turn);
+  const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data, r = rng(9);
+  for (let i = 0; i < d.length; i += 4) { const n = (r() - .5) * 14; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+  ctx.putImageData(img, 0, 0);
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.fillRect(c.width - turn, turn, 2, c.height - 2 * turn);
+  ctx.fillRect(0, turn - 2, c.width - turn, 2); ctx.fillRect(0, c.height - turn, c.width - turn, 2);
+  return tex(c);
+}
+
+function cardEdges(alongV) {
+  const n = 256, c = document.createElement('canvas');
+  c.width = alongV ? 4 : n; c.height = alongV ? n : 4;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#1c1c1e'; ctx.fillRect(0, 0, c.width, c.height);
+  const r = rng(21);
+  for (let i = 0; i < n; i += 6) { ctx.fillStyle = `rgba(150,150,155,${.18 + r() * .2})`; alongV ? ctx.fillRect(0, i, 4, 1) : ctx.fillRect(i, 0, 1, 4); }
+  return tex(c);
+}
+
+function shadowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const ctx = c.getContext('2d'), g = ctx.createRadialGradient(128, 128, 10, 128, 128, 128);
+  g.addColorStop(0, 'rgba(0,0,0,.7)'); g.addColorStop(.5, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+  return tex(c);
+}
+
+/* ---------------------------------------------------------------- geometry helpers */
+// vertex = [x, y, z, nx, ny, nz, u, v, shade]
+function finish(groups) {
+  const pos = [], nor = [], uv = [], col = [], g = new THREE.BufferGeometry();
+  groups.forEach((list, k) => {
+    const start = pos.length / 3;
+    for (const v of list) { pos.push(v[0], v[1], v[2]); nor.push(v[3], v[4], v[5]); uv.push(v[6], v[7]); const s = v[8] ?? 1; col.push(s, s, s); }
+    g.addGroup(start, list.length, k);
+  });
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+// push a triangle wound so that it faces `want`
+function tri(gr, a, b, c, want) {
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+  (cr[0] * want[0] + cr[1] * want[1] + cr[2] * want[2] >= 0) ? gr.push(a, b, c) : gr.push(a, c, b);
+}
+
+/* a cover board (z 0..T): rounded fore-edge corners, softened edges; groups = outer art, inner lining, cloth edge */
+function boardGeometry(outerSign, uvOuter) {
+  const b = BEV, r = B.corner - b, xa = x0 + b, xb = x1 - b, ya = -h + b, yb = h - b;
+  const s = new THREE.Shape();
+  s.moveTo(xa, ya); s.lineTo(xb - r, ya); s.absarc(xb - r, ya + r, r, -Math.PI / 2, 0, false);
+  s.lineTo(xb, yb - r); s.absarc(xb - r, yb - r, r, 0, Math.PI / 2, false); s.lineTo(xa, yb); s.closePath();
+  const g0 = new THREE.ExtrudeGeometry(s, { depth: T - 2 * b, bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: 4, curveSegments: 14 });
+  g0.translate(0, 0, b);
+  const src = g0.index ? g0.toNonIndexed() : g0, p = src.attributes.position, n = src.attributes.normal;
+  const groups = [[], [], []], va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    va.fromBufferAttribute(p, i); vb.fromBufferAttribute(p, i + 1); vc.fromBufferAttribute(p, i + 2);
+    const nz = e1.subVectors(vb, va).cross(e2.subVectors(vc, va)).normalize().z * outerSign;
+    const k = nz > .5 ? 0 : nz < -.5 ? 1 : 2;
+    for (let j = i; j < i + 3; j++) {
+      const x = p.getX(j), y = p.getY(j), z = p.getZ(j);
+      const uvj = k === 0 ? uvOuter(x, y) : k === 1 ? [(x - x0) / A, (y + h) / H] : [(Math.abs(n.getX(j)) > .5 ? y : x) / 24, z / 24];
+      groups[k].push([x, y, z, n.getX(j), n.getY(j), n.getZ(j), ...uvj]);
+    }
+  }
+  return finish(groups);
+}
+
+/* the spine: a rounded U of board thickness; the cloth is mapped along the curve */
+function spineGeometry() {
+  const M = 20, cF = [x0, D / 2 - R], cB = [x0, -D / 2 + R];
+  const profile = (rad) => {
+    const Pp = [];
+    for (let i = 0; i <= M; i++) { const a = Math.PI / 2 + Math.PI / 2 * i / M; Pp.push([cF[0] + rad * Math.cos(a), cF[1] + rad * Math.sin(a), Math.cos(a), Math.sin(a)]); }
+    for (let i = 0; i <= M; i++) { const a = Math.PI + Math.PI / 2 * i / M; Pp.push([cB[0] + rad * Math.cos(a), cB[1] + rad * Math.sin(a), Math.cos(a), Math.sin(a)]); }
+    let acc = 0;
+    Pp.forEach((q, i) => { if (i) acc += Math.hypot(q[0] - Pp[i - 1][0], q[1] - Pp[i - 1][1]); q.push(acc); });
+    return Pp;
+  };
+  const O = profile(R), I = profile(R - T), L = O[O.length - 1][4];
+  const groups = [[], [], []];
+  for (let i = 0; i < O.length - 1; i++) {
+    const o0 = O[i], o1 = O[i + 1], q0 = I[i], q1 = I[i + 1];
+    const V = (q, y, sg, u, v) => [q[0], y, q[1], q[2] * sg, 0, q[3] * sg, u, v];
+    const ou0 = 1 - o0[4] / L, ou1 = 1 - o1[4] / L, want = [(o0[2] + o1[2]) / 2, 0, (o0[3] + o1[3]) / 2];
+    tri(groups[0], V(o0, -h, 1, ou0, 0), V(o1, -h, 1, ou1, 0), V(o1, h, 1, ou1, 1), want);
+    tri(groups[0], V(o0, -h, 1, ou0, 0), V(o1, h, 1, ou1, 1), V(o0, h, 1, ou0, 1), want);
+    const iw = [-want[0], 0, -want[2]];
+    tri(groups[1], V(q0, -h, -1, q0[4] / 24, -h / 70), V(q1, -h, -1, q1[4] / 24, -h / 70), V(q1, h, -1, q1[4] / 24, h / 70), iw);
+    tri(groups[1], V(q0, -h, -1, q0[4] / 24, -h / 70), V(q1, h, -1, q1[4] / 24, h / 70), V(q0, h, -1, q0[4] / 24, h / 70), iw);
+    for (const y of [-h, h]) {
+      const sg = Math.sign(y), C = (q) => [q[0], y, q[1], 0, sg, 0, q[0] / 24, q[1] / 24];
+      tri(groups[2], C(o0), C(o1), C(q1), [0, sg, 0]); tri(groups[2], C(o0), C(q1), C(q0), [0, sg, 0]);
+    }
+  }
+  // the two cut ends of the U, where it meets the boards (both face +x): without them the hollow shows when it hinges open
+  for (const i of [0, O.length - 1]) {
+    const o = O[i], q = I[i], C = (p, y) => [p[0], y, p[1], 1, 0, 0, p[1] / 24, y / 24];
+    tri(groups[2], C(o, -h), C(q, -h), C(q, h), [1, 0, 0]);
+    tri(groups[2], C(o, -h), C(q, h), C(o, h), [1, 0, 0]);
+  }
+  return finish(groups);
+}
+
+/* a hinge joint: the cover pivots about the outer corner of the joint, so opening it pulls the inner corners
+   apart. This fills that wedge with a quarter-round of board, so the case bends like one piece of cloth-covered
+   board instead of separating. (bx, bz) = the fixed side's inner direction from the pivot; the wedge sweeps by `a`. */
+const JN = 16;
+function jointMesh(bx, bz, materials) {
+  const g = new THREE.BufferGeometry(), n = JN * 12;
+  g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+  g.addGroup(0, JN * 6, 0); g.addGroup(JN * 6, JN * 6, 1);
+  const m = new THREE.Mesh(g, materials);
+  m.userData = { bx, bz, a: NaN };
+  m.frustumCulled = false;
+  return m;
+}
+function setJoint(m, a) {
+  m.visible = Math.abs(a) > 1e-4;
+  if (!m.visible || Math.abs(a - m.userData.a) < 1e-5) return;
+  m.userData.a = a;
+  const { bx, bz } = m.userData, g = m.geometry, Pa = g.attributes.position.array, Na = g.attributes.normal.array;
+  let k = 0;
+  const put = (v, nn) => { Pa[k] = v[0]; Pa[k + 1] = v[1]; Pa[k + 2] = v[2]; Na[k] = nn[0]; Na[k + 1] = nn[1]; Na[k + 2] = nn[2]; k += 3; };
+  const face = (A, Bv, C, nn) => {          // wind the triangle to face nn
+    const e1 = [Bv[0] - A[0], Bv[1] - A[1], Bv[2] - A[2]], e2 = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const ok = cr[0] * nn[0] + cr[1] * nn[1] + cr[2] * nn[2] >= 0;
+    const [p, q, r] = ok ? [A, Bv, C] : [A, C, Bv];
+    put(p, p.n || nn); put(q, q.n || nn); put(r, r.n || nn);
+  };
+  const dir = (t) => { const c = Math.cos(t), sn = Math.sin(t); return [bx * c + bz * sn, -bx * sn + bz * c]; };
+  for (let j = 0; j < JN; j++) {
+    const [ax, az] = dir(a * j / JN), [cx, cz] = dir(a * (j + 1) / JN), mid = dir(a * (j + .5) / JN);
+    const p0 = [ax * T, -h, az * T], p1 = [cx * T, -h, cz * T], p2 = [cx * T, h, cz * T], p3 = [ax * T, h, az * T];
+    p0.n = p3.n = [ax, 0, az]; p1.n = p2.n = [cx, 0, cz];
+    const out = [mid[0], 0, mid[1]];
+    face(p0, p1, p2, out); face(p0, p2, p3, out);
+  }
+  for (let j = 0; j < JN; j++) {
+    const [ax, az] = dir(a * j / JN), [cx, cz] = dir(a * (j + 1) / JN);
+    for (const y of [-h, h]) { const sg = [0, Math.sign(y), 0]; face([0, y, 0], [ax * T, y, az * T], [cx * T, y, cz * T], sg); }
+  }
+  g.attributes.position.needsUpdate = true; g.attributes.normal.needsUpdate = true;
+  g.computeBoundingSphere();
+}
+
+/* half the sheet stack (closed-book coordinates), resting on its board; its printed face is built
+   separately (pageFace) because the medal pockets are cut into it. */
+function sheetStack(left) {
+  const xs = x0 + P.inset, cz = left ? D / 2 - T - PT / 2 : -D / 2 + T + PT / 2;
+  const g = new THREE.BoxGeometry(P.W, P.H, PT);
+  g.translate(xs + P.W / 2, 0, cz);
+  return g;
+}
+
+/* the printed face of a sheet stack with its four medal pockets, carved in two steps:
+   card surface -> a ledge carrying the white rim (0.7 mm down) -> the medal floor (1.9 mm down).
+   Groups: 0 = printed card (holo material), 1 = pocket walls. Vertex shade darkens the pocket
+   corners (a baked contact shadow). */
+function pageFace(left) {
+  const xs = x0 + P.inset;
+  const zf = left ? D / 2 - T - PT : -D / 2 + T + PT;     // the printed face
+  const s = left ? 1 : -1;                                 // into the stack
+  const out = -s;                                          // the face's outward normal (z)
+  const uvOf = (x, y) => [left ? (P.W - (x - xs)) / SW : (P.W + P.gap + (x - xs)) / SW, (y + P.H / 2) / P.H];
+  const slots = P.slots.filter((q) => q.page === (left ? 'L' : 'R')).map((q) => [xs + q.d, P.H / 2 - q.y]);
+  const R1 = P.pocket, R2 = P.disc + .12, zL = zf + s * POCKET.ledge, zF = zf + s * POCKET.floor;
+  const groups = [[], []], up = [0, 0, out];
+  const V = (x, y, z, n, shade = 1) => [x, y, z, n[0], n[1], n[2], ...uvOf(x, y), shade];
+
+  // card surface with the pocket holes
+  const shape = new THREE.Shape();
+  shape.moveTo(xs, -P.H / 2); shape.lineTo(xs + P.W, -P.H / 2); shape.lineTo(xs + P.W, P.H / 2); shape.lineTo(xs, P.H / 2); shape.closePath();
+  const N = 120;
+  for (const [cx, cy] of slots) { const hole = new THREE.Path(); hole.absarc(cx, cy, R1, 0, Math.PI * 2, true); shape.holes.push(hole); }
+  const sg = new THREE.ShapeGeometry(shape, 32).toNonIndexed(), pp = sg.attributes.position;
+  for (let i = 0; i < pp.count; i += 3) {
+    const t3 = [0, 1, 2].map((j) => V(pp.getX(i + j), pp.getY(i + j), zf, up));
+    tri(groups[0], t3[0], t3[1], t3[2], up);
+  }
+  for (const [cx, cy] of slots) {
+    for (let k = 0; k < N; k++) {
+      const a0 = k / N * Math.PI * 2, a1 = (k + 1) / N * Math.PI * 2;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const pt = (r, c, si) => [cx + r * c, cy + r * si];
+      // upper wall (card edge down to the ledge), facing the pocket's centre
+      const w0 = [-(c0 + c1) / 2, -(s0 + s1) / 2, 0];
+      let [ax, ay] = pt(R1, c0, s0), [bx, by] = pt(R1, c1, s1);
+      tri(groups[1], V(ax, ay, zf, [-c0, -s0, 0], .9), V(bx, by, zf, [-c1, -s1, 0], .9), V(bx, by, zL, [-c1, -s1, 0], .45), w0);
+      tri(groups[1], V(ax, ay, zf, [-c0, -s0, 0], .9), V(bx, by, zL, [-c1, -s1, 0], .45), V(ax, ay, zL, [-c0, -s0, 0], .45), w0);
+      // the ledge carrying the white rim: shadowed against the wall
+      const [ix0, iy0] = pt(R2, c0, s0), [ix1, iy1] = pt(R2, c1, s1);
+      tri(groups[0], V(ix0, iy0, zL, up, .95), V(ix1, iy1, zL, up, .95), V(bx, by, zL, up, .62), up);
+      tri(groups[0], V(ix0, iy0, zL, up, .95), V(bx, by, zL, up, .62), V(ax, ay, zL, up, .62), up);
+      // lower wall (ledge down to the medal floor)
+      tri(groups[1], V(ix0, iy0, zL, [-c0, -s0, 0], .8), V(ix1, iy1, zL, [-c1, -s1, 0], .8), V(ix1, iy1, zF, [-c1, -s1, 0], .35), w0);
+      tri(groups[1], V(ix0, iy0, zL, [-c0, -s0, 0], .8), V(ix1, iy1, zF, [-c1, -s1, 0], .35), V(ix0, iy0, zF, [-c0, -s0, 0], .35), w0);
+      // the medal floor: lit in the middle, darker into the corner
+      const rm = R2 - 2.2, [mx0, my0] = pt(rm, c0, s0), [mx1, my1] = pt(rm, c1, s1);
+      tri(groups[0], V(mx0, my0, zF, up, 1), V(mx1, my1, zF, up, 1), V(ix1, iy1, zF, up, .58), up);
+      tri(groups[0], V(mx0, my0, zF, up, 1), V(ix1, iy1, zF, up, .58), V(ix0, iy0, zF, up, .58), up);
+      tri(groups[0], V(cx, cy, zF, up, 1), V(mx0, my0, zF, up, 1), V(mx1, my1, zF, up, 1), up);
+    }
+  }
+  return finish(groups);
+}
+
+/* ---------------------------------------------------------------- the book
+   closed-book coordinates: spine on the left (-x), front cover facing +z.
+   Opening = the spine swings flat about the back joint, the cover swings about the front joint. */
+const book = new THREE.Group();
+const spineGroup = new THREE.Group();          // pivot: back joint (x0, -D/2)
+const frontGroup = new THREE.Group();          // pivot: front joint (x0, +D/2), riding on the spine
+spineGroup.position.set(x0, 0, -D / 2);
+frontGroup.position.set(0, 0, D);
+spineGroup.add(frontGroup);
+book.add(spineGroup);
+// the book leans on a pivot at the centre of the open spread (focus mode tilts it toward the pointer)
+const lean = new THREE.Group();
+lean.position.set(gutterX, 0, -D / 2);
+book.position.set(-gutterX, 0, D / 2);
+lean.add(book);
+scene.add(lean);
+const pageTargets = [], coverTargets = [];
+let jointBack = null, jointFront = null;
+let shadow;
+
+async function build() {
+  // one at a time, yielding a frame between them so the loader keeps moving
+  const big = coarse ? 1700 : 2880;
+  // a frame between steps keeps the loader moving; the timer keeps loading going in a background tab
+  const next = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 60); });
+  try { scene.environment = await skyEnvironment(); } catch (e) { scene.environment = studio(); }
+  scene.environmentIntensity = 1.0;
+  scene.environmentRotation.y = -0.9;                 // turns the sky so its sun sits up and to the left, with the light
+  await next();
+  const front = await rasterSVG('textures/front.svg', big); await next();
+  const back = await rasterSVG('textures/back.svg', big); await next();
+  const spine = await rasterSVG('textures/spine.svg', Math.min(big * 2, 4096)); await next();
+  const spread = await rasterSVG('textures/spread.svg', coarse ? 1900 : 2700); await next();
+
+  const edge = new THREE.MeshStandardMaterial({ map: clothTile('#64242a', 7), roughness: .9 });
+  const lining = new THREE.MeshStandardMaterial({ map: liningTexture(), roughness: .88 });
+  const trough = new THREE.MeshStandardMaterial({ color: '#242325', roughness: .9, side: THREE.DoubleSide });
+  const mFront = foilMaterial(front), mBack = foilMaterial(back), mSpine = foilMaterial(spine);
+  await next();
+  const sheet = holoSheetMaterial(spread);
+  const wall = new THREE.MeshStandardMaterial({ color: '#141416', roughness: .85, vertexColors: true });
+  const card = new THREE.MeshStandardMaterial({ color: '#19191b', roughness: .8 });
+  const hidden = new THREE.MeshBasicMaterial({ visible: false });
+  const eU = new THREE.MeshStandardMaterial({ map: cardEdges(false), roughness: .85 });
+  const eV = new THREE.MeshStandardMaterial({ map: cardEdges(true), roughness: .85 });
+
+  // back half: board + its sheets, fixed
+  const backBoard = new THREE.Mesh(boardGeometry(-1, (x, y) => [(x1 - x) / A, (y + h) / H]), [mBack, lining, edge]);
+  backBoard.position.z = -D / 2;
+  const rightStack = new THREE.Mesh(sheetStack(false), [eU, eU, eV, eV, hidden, card]);
+  const rightFace = new THREE.Mesh(pageFace(false), [sheet, wall]);
+  book.add(backBoard, rightStack, rightFace);
+
+  // spine (geometry is in closed-book coordinates: offset by its pivot)
+  const spineEdge = edge.clone(); spineEdge.side = THREE.DoubleSide;
+  const spineMesh = new THREE.Mesh(spineGeometry(), [mSpine, trough, spineEdge]);
+  spineMesh.position.set(-x0, 0, D / 2);
+  spineGroup.add(spineMesh);
+
+  // front half: board (z 0..T, sits at D/2-T..D/2) + its sheets, offset by the front joint
+  const frontBoard = new THREE.Mesh(boardGeometry(1, (x, y) => [(x - x0) / A, (y + h) / H]), [mFront, lining, edge]);
+  frontBoard.position.set(-x0, 0, -T);
+  const leftStack = new THREE.Mesh(sheetStack(true), [eU, eU, eV, eV, card, hidden]);
+  const leftFace = new THREE.Mesh(pageFace(true), [sheet, wall]);
+  leftStack.position.set(-x0, 0, -D / 2);
+  leftFace.position.set(-x0, 0, -D / 2);
+  frontGroup.add(frontBoard, leftStack, leftFace);
+  // the two joints: back (book frame, at the back joint), front (spine frame, at the front joint)
+  const jIn = trough, jCap = spineEdge;
+  jointBack = jointMesh(0, 1, [jIn, jCap]); jointBack.position.set(x0, 0, -D / 2); book.add(jointBack);
+  jointFront = jointMesh(0, -1, [jIn, jCap]); jointFront.position.set(0, 0, D); spineGroup.add(jointFront);
+  pageTargets.push(rightStack, rightFace, leftStack, leftFace);
+  coverTargets.push(backBoard, spineMesh, frontBoard, jointBack, jointFront);
+
+  // a soft shadow on the surface the open book lies on (seen from the front only)
+  shadow = new THREE.Mesh(new THREE.PlaneGeometry(OPEN_W * 1.25, H * 1.3),
+    new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, opacity: 0 }));
+  shadow.position.set(gutterX, -3, -D / 2 - R - 2);
+  scene.add(shadow);
+}
+
+/* ---------------------------------------------------------------- camera framing
+   Two states once the book is open:
+   focus - the spread fills the view, seen from a little above; nothing turns, the page leans toward the pointer
+   free  - the reader turns and zooms the book as they like
+   Tap in focus -> free. In free: tap the pages -> focus, tap the cover -> close it / open it again. */
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.075;
+controls.enablePan = false;
+controls.rotateSpeed = coarse ? 0.9 : 0.7;
+controls.zoomSpeed = 0.8;
+controls.minPolarAngle = 0.15;
+controls.maxPolarAngle = Math.PI - 0.15;
+controls.enabled = false;
+
+let closedDist = 600, openDist = 900, mode = 'intro';
+const TARGET_OPEN = new THREE.Vector3(gutterX, 0, -D / 2);
+const TARGET_CLOSED = new THREE.Vector3(-D * .2, 0, 0);
+const VIEW_OPEN = { phi: Math.PI / 2, theta: 0 };   // straight on: the spread faces the camera
+const VIEW_CLOSED = { phi: 1.32, theta: -0.6 };
+function fitDistance(w, hgt, fillW, fillH) {
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  return Math.max((hgt / fillH / 2) / t, (w / fillW / 2) / (t * camera.aspect));
+}
+const sph = (r, phi, theta, target) => new THREE.Vector3().setFromSpherical(new THREE.Spherical(r, phi, theta)).add(target);
+function layout() {
+  const w = innerWidth, hh = innerHeight;
+  renderer.setSize(w, hh, false);
+  camera.aspect = w / hh;
+  camera.updateProjectionMatrix();
+  const prevO = openDist, prevC = closedDist;
+  closedDist = fitDistance(W + D, H, coarse ? .74 : .5, .74) + D;
+  openDist = fitDistance(OPEN_W, H, camera.aspect < 1 ? .97 : .9, .84);   // a little room all round
+  const base = isOpen ? openDist : closedDist;
+  controls.minDistance = base * 0.4;
+  controls.maxDistance = base * 1.8;
+  if (mode === 'focus' && !busy) {
+    camera.position.copy(sph(openDist, VIEW_OPEN.phi, VIEW_OPEN.theta, TARGET_OPEN)); camera.lookAt(TARGET_OPEN);
+  } else if (mode === 'free' && !busy) {             // keep the reader's zoom through resizes
+    const off = camera.position.clone().sub(controls.target);
+    camera.position.copy(controls.target).add(off.multiplyScalar(isOpen ? openDist / prevO : closedDist / prevC));
+  }
+}
+
+/* ---------------------------------------------------------------- tweens */
+const tweens = new Set();
+function tween(dur, fn, ease = outQuint, delay = 0) {
+  return new Promise((res) => tweens.add({ t0: performance.now() + delay * 1000, dur: dur * 1000, fn, ease, res }));
+}
+function runTweens(now) {
+  for (const tw of tweens) {
+    const k = clamp((now - tw.t0) / tw.dur, -1, 1);
+    if (k < 0) continue;
+    tw.fn(tw.ease(k));
+    if (k >= 1) { tweens.delete(tw); tw.res(); }
+  }
+}
+
+/* fly the camera from wherever it is to a view around a new target */
+function flyTo(target, view, dist, dur, ease = inOut) {
+  const t0 = controls.target.clone();
+  const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(t0));
+  let dT = view.theta - s0.theta; dT = Math.atan2(Math.sin(dT), Math.cos(dT));
+  const tg = new THREE.Vector3();
+  return tween(dur, (k) => {
+    tg.lerpVectors(t0, target, k);
+    camera.position.copy(sph(s0.radius + (dist - s0.radius) * k, s0.phi + (view.phi - s0.phi) * k, s0.theta + dT * k, tg));
+    camera.lookAt(tg);
+    controls.target.copy(tg);
+  }, ease);
+}
+
+/* ---------------------------------------------------------------- states */
+let isOpen = false, busy = true, hingeK = 0;
+function hinge(k) {                                 // 0 = closed, 1 = open flat
+  spineGroup.rotation.y = -Math.PI / 2 * k;
+  frontGroup.rotation.y = -Math.PI / 2 * clamp(k * 1.08 - .04);
+  if (jointBack) { setJoint(jointBack, spineGroup.rotation.y); setJoint(jointFront, frontGroup.rotation.y); }
+}
+function setMode(m) {
+  mode = m;
+  document.body.classList.toggle('free', m === 'free');
+  controls.enabled = m === 'free';
+}
+async function openBook() {
+  busy = true; setMode('moving'); isOpen = true; layout();
+  play('open', .12);
+  const k0 = hingeK;
+  tween(2.3, (k) => { hingeK = k0 + (1 - k0) * k; hinge(hingeK); }, inOutSine);
+  tween(1.4, (k) => { shadow.material.opacity = Math.max(shadow.material.opacity, k); }, outQuint, 1.3);
+  await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 2.6);
+  busy = false; setMode('focus');
+}
+async function closeBook() {
+  busy = true; setMode('moving'); isOpen = false; layout();
+  const k0 = hingeK;
+  tween(.6, (k) => { shadow.material.opacity = 1 - k; }, outQuint);
+  tween(1.9, (k) => { hingeK = k0 * (1 - k); hinge(hingeK); }, inOutSine);
+  play('close', 1.62);                               // the thump as the cover lands
+  await flyTo(TARGET_CLOSED, VIEW_CLOSED, closedDist, 2.2);
+  busy = false; setMode('free');
+}
+async function toFree() {                            // ease back a little: the book is now yours to turn
+  busy = true; setMode('moving');
+  const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(TARGET_OPEN));
+  await flyTo(TARGET_OPEN, { phi: s0.phi, theta: s0.theta }, openDist * 1.12, .9, outQuint);
+  busy = false; setMode('free');
+}
+async function toFocus() {
+  busy = true; setMode('moving');
+  await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.3);
+  busy = false; setMode('focus');
+}
+
+/* ---------------------------------------------------------------- pointer */
+const stage = $('#stage');
+const ray = new THREE.Raycaster();
+const aim = { x: 0, y: 0 }, leanNow = { x: 0, y: 0 };
+let down = null;
+const ndc = (e) => ({ x: e.clientX / innerWidth * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 });
+stage.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse' || down) Object.assign(aim, ndc(e));
+});
+stage.addEventListener('pointerleave', () => { aim.x = aim.y = 0; });
+stage.addEventListener('pointerdown', (e) => {
+  stage.classList.add('drag'); down = { x: e.clientX, y: e.clientY, t: performance.now() };
+  if (e.pointerType !== 'mouse') Object.assign(aim, ndc(e));
+});
+addEventListener('pointerup', (e) => {
+  stage.classList.remove('drag');
+  if (e.pointerType !== 'mouse') aim.x = aim.y = 0;   // a finger lets go: the page settles back
+  if (!down) return;
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t;
+  down = null;
+  if (busy || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
+  if (mode === 'focus') { toFree(); return; }
+  if (mode !== 'free') return;
+  ray.setFromCamera(new THREE.Vector2(...Object.values(ndc(e))), camera);
+  const hit = ray.intersectObjects([...pageTargets, ...coverTargets], false)[0];
+  if (!hit) return;
+  if (!isOpen) openBook();
+  else if (pageTargets.includes(hit.object)) toFocus();
+  else closeBook();
+});
+
+const LEAN = { x: 0.085, y: 0.12 };                  // radians at the edge of the screen
+function frame(now) {
+  runTweens(now);
+  const on = mode === 'focus';
+  const tx = on ? aim.y * LEAN.x : 0, ty = on ? -aim.x * LEAN.y : 0;
+  leanNow.x += (tx - leanNow.x) * .06; leanNow.y += (ty - leanNow.y) * .06;
+  lean.rotation.set(leanNow.x, leanNow.y, 0);
+  if (mode === 'free') controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+/* ---------------------------------------------------------------- start */
+addEventListener('resize', layout);
+layout();
+const t0 = performance.now();
+await wait(1450);                             // every glyph has stamped in before the heavy raster work
+await build();
+await soundsReady;
+await wait(Math.max(0, 2200 - (performance.now() - t0)));
+
+// the first render uploads every texture (a long stall): do it now, while the canvas is still invisible
+const camA = sph(closedDist * 1.22, 1.36, -0.78, TARGET_CLOSED);
+const camB = sph(closedDist, VIEW_CLOSED.phi, VIEW_CLOSED.theta, TARGET_CLOSED);
+camera.position.copy(camA); camera.lookAt(TARGET_CLOSED); controls.target.copy(TARGET_CLOSED);
+lean.position.y = -6;
+renderer.compile(scene, camera);
+renderer.render(scene, camera);
+await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 120); });
+
+// 1. the loader leaves completely before anything else appears
+const loader = $('#loader');
+loader.classList.add('out');
+await Promise.race([new Promise((r) => loader.addEventListener('transitionend', r, { once: true })), wait(900)]);
+loader.style.display = 'none';
+await wait(120);
+
+// 2. the closed book arrives, with the chime: three-quarter view, a slow push in
+requestAnimationFrame(frame);
+document.body.classList.add('show');
+play('chime');
+tween(1.6, (k) => { lean.position.y = -6 * (1 - k); });
+await tween(1.6, (k) => { camera.position.lerpVectors(camA, camB, k); camera.lookAt(TARGET_CLOSED); });
+await wait(250);
+
+// 3. it opens to the summoning spread and settles into focus
+document.body.classList.add('live');
+await openBook();
+</script>
+</body>
+</html>

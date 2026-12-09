@@ -1,0 +1,9 @@
+# reference photos and raw source files stay local
+*.jpg
+*.jpeg
+*.png
+/Side Images/
+/Summoning Circle Inner page/
+/sfx/
+__pycache__/
+.claude/
