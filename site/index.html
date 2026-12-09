@@ -1000,7 +1000,7 @@ book.position.set(-gutterX, 0, D / 2);
 lean.add(book);
 scene.add(lean);
 const pageTargets = [], coverTargets = [];
-const pageFaces = { L: null, R: null };            // the two printed faces (the translations hang on them)
+const pageFaces = { L: null, R: null, S: null };   // the two printed faces and the spine (the translations hang on them)
 let jointBack = null, jointFront = null;
 let shadow, halo;
 
@@ -1056,7 +1056,7 @@ async function build() {
   jointBack = jointMesh(0, 1, [jIn, jCap]); jointBack.position.set(x0, 0, -D / 2); book.add(jointBack);
   jointFront = jointMesh(0, -1, [jIn, jCap]); jointFront.position.set(0, 0, D); spineGroup.add(jointFront);
   pageTargets.push(rightStack, rightFace, leftStack, leftFace);
-  pageFaces.L = leftFace; pageFaces.R = rightFace;
+  pageFaces.L = leftFace; pageFaces.R = rightFace; pageFaces.S = spineMesh;
   coverTargets.push(backBoard, spineMesh, frontBoard, jointBack, jointFront);
 
   // a soft shadow on the surface the open book lies on (seen from the front only)
@@ -1489,115 +1489,152 @@ async function putBack(at = { x: 0, y: 0 }) {
 
 /* ---------------------------------------------------------------- translations of the script lines
    Hover a line of script (tap it on a phone, in focus): a thin box is drawn round it, a scan runs along it, and a line
-   leads off to a panel floating a little above the page, where the translation types in one letter at a time. It's all
-   laid out in the page art's own coordinates and hung on the page itself, so it turns, leans and swings with the book.
+   rises off the surface to a panel floating above it, turned to face you, where the translation types in one letter at
+   a time. The box, scan and leader are laid out in the art's own coordinates and hung on the surface itself (the spine's
+   curve included), so they follow every angle; the panel hangs at the leader's end and always faces the camera.
    The words live here. */
 const TRANSLATION_LABEL = 'TRANSLATION';
-const SCRIPT_LINES = [            // which page, the line's bounds in spread.svg units (2856 x 1790), what it says
-  { page: 'L', r: [175, 150, 474, 180], text: 'test' },
-  { page: 'L', r: [175, 204, 477, 234], text: 'test test test' },
-  { page: 'L', r: [175, 258, 376, 288], text: 'bla bla bla' },
-  { page: 'R', r: [2284, 1470, 2586, 1500], text: 'test test test' },     // the same three lines, in another order
-  { page: 'R', r: [2385, 1524, 2586, 1554], text: 'bla bla bla' },
-  { page: 'R', r: [2287, 1578, 2586, 1608], text: 'test' },
+const SCRIPT_LINES = [            // where (L/R page, S spine), the line's bounds in that art's units, what it says
+  { at: 'L', r: [175, 150, 474, 180], text: 'Click on Medal to View' },
+  { at: 'L', r: [175, 204, 477, 234], text: 'Collect them all for a Secret Medal' },
+  { at: 'L', r: [175, 258, 376, 288], text: '[Secret Medals Stock: WIP]' },
+  { at: 'R', r: [2284, 1470, 2586, 1500], text: 'Volume 1 - Test Collection' },
+  { at: 'R', r: [2385, 1524, 2586, 1554], text: 'Artist: 1mCandle' },
+  { at: 'R', r: [2287, 1578, 2586, 1608], text: 'Completion Difficulty [5/5]' },
+  { at: 'S', r: [74, 1726, 313, 1761], text: 'Furry Medallium', dir: [1, -1] },
 ];
-const ART = { w: 2856, h: 1790 };
-const TR = { up: 4.5, pad: 9, gap: 48, lead: 56, font: 36, px: 4, padX: 48, padY: 30, minW: 380, label: 17 };   // mm above the page; the rest in art units
+const TR = { up: 4.5, pad: 9, gap: 48, lead: 56, font: 36, px: 4, padX: 48, padY: 30, minW: 380, label: 17, mm: .1 };   // mm above; art units; panel units of .1 mm
 const TR_FONT = (px) => `500 ${px}px "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`;
 const TR_WHITE = 1.6;                                   // white that stays white through the tone mapping
+const ART = { w: 2856, h: 1790 };
 // a point on a printed page (or h mm above it), in that page face's own frame
-function artToFace(page, sx, sy, h = 0, out = new THREE.Vector3()) {
+function artToFace(page, sx, sy, hh = 0, out = new THREE.Vector3()) {
   const left = page === 'L', u = sx / ART.w, v = 1 - sy / ART.h, xs = x0 + P.inset;
   const x = left ? xs + P.W - u * SW : xs + u * SW - P.W - P.gap;
   const zf = left ? D / 2 - T - PT : -D / 2 + T + PT;
-  return out.set(x, v * P.H - P.H / 2, zf + (left ? -1 : 1) * h);
+  return out.set(x, v * P.H - P.H / 2, zf + (left ? -1 : 1) * hh);
 }
+// the spine's outside: the same round-over profile its geometry is built on (u runs back along it)
+let SP = null;
+function spineProfile() {
+  if (SP) return SP;
+  const M = 20, cF = [x0, D / 2 - R], cB = [x0, -D / 2 + R], pts = [];
+  for (let i = 0; i <= M; i++) { const a = Math.PI / 2 + Math.PI / 2 * i / M; pts.push([cF[0] + R * Math.cos(a), cF[1] + R * Math.sin(a), Math.cos(a), Math.sin(a)]); }
+  for (let i = 0; i <= M; i++) { const a = Math.PI + Math.PI / 2 * i / M; pts.push([cB[0] + R * Math.cos(a), cB[1] + R * Math.sin(a), Math.cos(a), Math.sin(a)]); }
+  let acc = 0; pts.forEach((q, i) => { if (i) acc += Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]); q.push(acc); });
+  return (SP = { pts, L: acc });
+}
+const SURF = {
+  L: { w: ART.w, h: ART.h, at: (sx, sy, o, n) => { n.set(0, 0, -1); return artToFace('L', sx, sy, 0, o); } },
+  R: { w: ART.w, h: ART.h, at: (sx, sy, o, n) => { n.set(0, 0, 1); return artToFace('R', sx, sy, 0, o); } },
+  S: { w: 388, h: 2124, at: (sx, sy, o, n) => {
+    const { pts, L } = spineProfile(), a = clamp(1 - sx / 388) * L;
+    let i = 0; while (i < pts.length - 2 && pts[i + 1][4] < a) i++;
+    const p = pts[i], q = pts[i + 1], t = (a - p[4]) / Math.max(1e-6, q[4] - p[4]);
+    n.set(p[2] + (q[2] - p[2]) * t, 0, p[3] + (q[3] - p[3]) * t).normalize();
+    return o.set(p[0] + (q[0] - p[0]) * t, (1 - sy / 2124) * H - h, p[1] + (q[1] - p[1]) * t);
+  } },
+};
+const nTmp = new THREE.Vector3();
+function surfAt(where, sx, sy, hh, out) { SURF[where].at(sx, sy, out, nTmp); return out.addScaledVector(nTmp, hh); }
 const trMeasure = document.createElement('canvas').getContext('2d');
-function trLineMat(base = 1) {
-  const m = new THREE.LineBasicMaterial({ color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false });
-  m.userData.base = base; return m;
-}
-function trLines(n, mat) {                                // n segments, positions filled in each frame
+const trWhite = () => new THREE.Color().setScalar(TR_WHITE);
+function trLineMat(onTop = false) { return new THREE.LineBasicMaterial({ color: trWhite(), transparent: true, opacity: 0, depthWrite: false, depthTest: !onTop }); }
+function trLines(n, mat, order = 20) {                    // n segments, positions filled in each frame
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
-  const l = new THREE.LineSegments(g, mat); l.frustumCulled = false; l.renderOrder = 20; return l;
+  const l = new THREE.LineSegments(g, mat); l.frustumCulled = false; l.renderOrder = order; return l;
 }
-function trQuad(mat) {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
-  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(8), 2));
-  g.setIndex([0, 2, 1, 1, 2, 3, 0, 1, 2, 1, 3, 2]);       // both sides: the left page's frame is mirrored
-  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = 21; return m;
+function trStrip(cols, mat, order = 21) {                // a quad split into columns (so it can follow a curve)
+  const g = new THREE.BufferGeometry(), idx = [];
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((cols + 1) * 6), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array((cols + 1) * 4), 2));
+  for (let i = 0; i < cols; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, a, a + 2, a + 1, a + 1, a + 2, a + 3); }   // both sides
+  g.setIndex(idx);
+  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = order; return m;
 }
-const vA = new THREE.Vector3(), vB = new THREE.Vector3();
-function setSeg(attr, i, page, ax, ay, ah, bx, by, bh) {
-  artToFace(page, ax, ay, ah, vA); artToFace(page, bx, by, bh, vB);
-  attr.setXYZ(i * 2, vA.x, vA.y, vA.z); attr.setXYZ(i * 2 + 1, vB.x, vB.y, vB.z);
-}
-function setRect(lines, page, x0r, y0r, x1r, y1r, h) {     // four edges
-  const a = lines.geometry.attributes.position;
-  setSeg(a, 0, page, x0r, y0r, h, x1r, y0r, h); setSeg(a, 1, page, x1r, y0r, h, x1r, y1r, h);
-  setSeg(a, 2, page, x1r, y1r, h, x0r, y1r, h); setSeg(a, 3, page, x0r, y1r, h, x0r, y0r, h);
+const vA = new THREE.Vector3(), vB = new THREE.Vector3(), qRoll = new THREE.Quaternion(), vCam = new THREE.Vector3();
+const NS = 8;                                            // samples along each edge laid on a surface
+function surfSeg(attr, i, w, ax, ay, ah, bx, by, bh) { surfAt(w, ax, ay, ah, vA); surfAt(w, bx, by, bh, vB); attr.setXYZ(i * 2, vA.x, vA.y, vA.z); attr.setXYZ(i * 2 + 1, vB.x, vB.y, vB.z); }
+function surfRect(lines, w, x0r, y0r, x1r, y1r, hh) {    // four edges, each in NS pieces, lying on the surface
+  const a = lines.geometry.attributes.position, c = [[x0r, y0r], [x1r, y0r], [x1r, y1r], [x0r, y1r]];
+  for (let e = 0; e < 4; e++) { const [p, q] = [c[e], c[(e + 1) % 4]]; for (let k = 0; k < NS; k++) surfSeg(a, e * NS + k, w, p[0] + (q[0] - p[0]) * k / NS, p[1] + (q[1] - p[1]) * k / NS, hh, p[0] + (q[0] - p[0]) * (k + 1) / NS, p[1] + (q[1] - p[1]) * (k + 1) / NS, hh); }
   a.needsUpdate = true;
 }
-function setQuad(q, page, x0r, y0r, x1r, y1r, h, uv = [0, 1, 1, 0]) {   // corners TL TR BL BR; uv = [u0, v0(top), u1, v1(bottom)]
-  const a = q.geometry.attributes.position, t = q.geometry.attributes.uv;
-  [[x0r, y0r], [x1r, y0r], [x0r, y1r], [x1r, y1r]].forEach(([x, y], i) => { artToFace(page, x, y, h, vA); a.setXYZ(i, vA.x, vA.y, vA.z); });
-  t.setXY(0, uv[0], uv[1]); t.setXY(1, uv[2], uv[1]); t.setXY(2, uv[0], uv[3]); t.setXY(3, uv[2], uv[3]);
+function surfStrip(m, w, x0r, y0r, x1r, y1r, hh) {
+  const a = m.geometry.attributes.position, cols = a.count / 2 - 1;
+  for (let i = 0; i <= cols; i++) { const x = x0r + (x1r - x0r) * i / cols; surfAt(w, x, y0r, hh, vA); a.setXYZ(i * 2, vA.x, vA.y, vA.z); surfAt(w, x, y1r, hh, vA); a.setXYZ(i * 2 + 1, vA.x, vA.y, vA.z); }
+  a.needsUpdate = true;
+}
+function flatRect(lines, x0r, y0r, x1r, y1r) {           // in the panel's own (camera-facing) plane
+  const a = lines.geometry.attributes.position, c = [[x0r, y0r], [x1r, y0r], [x1r, y1r], [x0r, y1r]];
+  for (let e = 0; e < 4; e++) { const p = c[e], q = c[(e + 1) % 4]; a.setXYZ(e * 2, p[0], p[1], 0); a.setXYZ(e * 2 + 1, q[0], q[1], 0); }
+  a.needsUpdate = true;
+}
+function flatQuad(m, x0r, y0r, x1r, y1r, uv = [0, 0, 1, 1]) {   // x0..x1 left to right, y0..y1 bottom to top; uv [u0, v0, u1, v1]
+  const a = m.geometry.attributes.position, t = m.geometry.attributes.uv;
+  a.setXYZ(0, x0r, y1r, 0); a.setXYZ(1, x0r, y0r, 0); a.setXYZ(2, x1r, y1r, 0); a.setXYZ(3, x1r, y0r, 0);
+  t.setXY(0, uv[0], uv[3]); t.setXY(1, uv[0], uv[1]); t.setXY(2, uv[2], uv[3]); t.setXY(3, uv[2], uv[1]);
   a.needsUpdate = true; t.needsUpdate = true;
 }
 function trBuild(line) {
-  const face = pageFaces[line.page]; if (!face) return null;
-  const pg = line.page, [a0, b0, a1, b1] = line.r, pad = TR.pad;
+  const w = line.at, host = pageFaces[w]; if (!host) return null;
+  const [a0, b0, a1, b1] = line.r, pad = TR.pad, S = SURF[w];
   const box = [a0 - pad, b0 - pad, a1 + pad, b1 + pad];
-  // the panel clears the whole block of script, toward the middle of the page
-  const mine = SCRIPT_LINES.filter((l) => l.page === pg);
+  // the panel clears the whole block of script, toward the middle of the page (or the way the line says)
+  const mine = SCRIPT_LINES.filter((l) => l.at === w);
   const blk = [Math.min(...mine.map((l) => l.r[0])) - pad, Math.min(...mine.map((l) => l.r[1])) - pad, Math.max(...mine.map((l) => l.r[2])) + pad, Math.max(...mine.map((l) => l.r[3])) + pad];
-  const dx = Math.sign((pg === 'L' ? ART.w * .25 : ART.w * .75) - (a0 + a1) / 2) || 1, dy = Math.sign(ART.h / 2 - (b0 + b1) / 2) || 1;
-  // its size from its words
-  const words = line.text.toUpperCase().split('\n'), fpx = TR.font * TR.px;
-  trMeasure.font = TR_FONT(fpx); trMeasure.letterSpacing = `${fpx * .08}px`;
-  const tw = Math.max(...words.map((w) => trMeasure.measureText(w).width)) / TR.px, lh = TR.font * 1.4;
-  const pw = Math.max(TR.minW, tw + TR.padX * 2), ph = words.length * lh + TR.padY * 2;
-  const cx = dx > 0 ? blk[2] - TR.lead : blk[0] + TR.lead, cy = dy > 0 ? blk[3] + TR.gap : blk[1] - TR.gap;
-  const panel = [dx > 0 ? cx : cx - pw, dy > 0 ? cy : cy - ph, dx > 0 ? cx + pw : cx, dy > 0 ? cy + ph : cy];
+  const [dx, dy] = line.dir || [Math.sign((w === 'L' ? S.w * .25 : S.w * .75) - (a0 + a1) / 2) || 1, Math.sign(S.h / 2 - (b0 + b1) / 2) || 1];
   const from = [dx > 0 ? box[2] : box[0], dy > 0 ? box[3] : box[1]];
-  // the panel's face: drawn on a canvas, redrawn as each letter arrives
+  const to = [dx > 0 ? blk[2] - TR.lead : blk[0] + TR.lead, dy > 0 ? blk[3] + TR.gap : blk[1] - TR.gap];
+  // where the leader ends: off the surface at the corner, carried along the surface's own directions there
+  const pc = surfAt(w, from[0], from[1], 0, new THREE.Vector3()), nc = nTmp.clone();
+  const tx = surfAt(w, from[0] + 4, from[1], 0, new THREE.Vector3()).sub(surfAt(w, from[0] - 4, from[1], 0, new THREE.Vector3())).divideScalar(8);
+  const ty = surfAt(w, from[0], from[1] + 4, 0, new THREE.Vector3()).sub(surfAt(w, from[0], from[1] - 4, 0, new THREE.Vector3())).divideScalar(8);
+  const start = pc.clone().addScaledVector(nc, .06);
+  const anchor = pc.clone().addScaledVector(tx, to[0] - from[0]).addScaledVector(ty, to[1] - from[1]).addScaledVector(nc, TR.up);
+  // its size from its words (panel units: .1 mm)
+  const words = line.text.split('\n'), fpx = TR.font * TR.px;
+  trMeasure.font = TR_FONT(fpx); trMeasure.letterSpacing = `${fpx * .04}px`;
+  const twd = Math.max(...words.map((t) => trMeasure.measureText(t).width)) / TR.px, lh = TR.font * 1.4;
+  const pw = Math.max(TR.minW, twd + TR.padX * 2), ph = words.length * lh + TR.padY * 2;
   const cv = document.createElement('canvas'); cv.width = Math.ceil(pw * TR.px); cv.height = Math.ceil(ph * TR.px);
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-  const lcv = document.createElement('canvas'), lpx = TR.label * TR.px; const lctx = lcv.getContext('2d');
+  const lcv = document.createElement('canvas'), lpx = TR.label * TR.px, lctx = lcv.getContext('2d');
   lctx.font = TR_FONT(lpx); lctx.letterSpacing = `${lpx * .12}px`;
   const lw = (lctx.measureText(TRANSLATION_LABEL).width + lpx) / TR.px, lhh = TR.label * 1.5;
   lcv.width = Math.ceil(lw * TR.px); lcv.height = Math.ceil(lhh * TR.px);
   lctx.font = TR_FONT(lpx); lctx.letterSpacing = `${lpx * .12}px`; lctx.fillStyle = '#fff'; lctx.textBaseline = 'middle'; lctx.fillText(TRANSLATION_LABEL, 0, lcv.height / 2);
   const ltex = new THREE.CanvasTexture(lcv); ltex.colorSpace = THREE.SRGBColorSpace;
-  const quadMat = (map, base = 1) => { const m = new THREE.MeshBasicMaterial({ map, color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }); m.userData.base = base; return m; };
+  const flatMat = (map) => new THREE.MeshBasicMaterial({ map, color: trWhite(), transparent: true, opacity: 0, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
   const o = {
-    line, pg, box, panel, from, to: [cx, cy], dx, dy, pw, ph, lw, lhh, words, lh, cv, typed: -1,
-    group: new THREE.Group(),
-    rect: trLines(4, trLineMat()), scan: trLines(1, trLineMat()), lead: trLines(1, trLineMat(.9)), border: trLines(4, trLineMat()),
-    sweep: trQuad(new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(TR_WHITE), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide })),
-    face: trQuad(quadMat(tex)), label: trQuad(quadMat(ltex, .7)),
+    line, w, host, box, start, anchor, nrm: nc.clone(), pw: pw * TR.mm, ph: ph * TR.mm, lw: lw * TR.mm, lhh: lhh * TR.mm, words, lh, cv, typed: -1, sx: 1, sy: -1,
+    group: new THREE.Group(), bb: new THREE.Group(),
+    rect: trLines(4 * NS, trLineMat()), scan: trLines(NS, trLineMat()), lead: trLines(1, trLineMat()),
+    sweep: trStrip(NS, new THREE.MeshBasicMaterial({ color: trWhite(), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide })),
+    face: trStrip(1, flatMat(tex), 31), border: trLines(4, trLineMat(true), 32), label: trStrip(1, flatMat(ltex), 31),
     t0: performance.now(), hideT0: 0,
   };
-  o.sweep.material.userData.base = .12;
-  o.group.add(o.sweep, o.rect, o.scan, o.lead, o.face, o.border, o.label);
-  face.add(o.group);
+  o.group.add(o.sweep, o.rect, o.scan, o.lead); host.add(o.group);
+  o.bb.add(o.face, o.border, o.label); scene.add(o.bb);
+  // which way the panel opens on screen: the way the art's own across/down point there, away from the text (fixed when it appears)
+  host.updateWorldMatrix(true, false);
+  const nm = new THREE.Matrix3().getNormalMatrix(host.matrixWorld);
+  qRoll.copy(camera.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(AX_Z, -rollNow)).invert();
+  vCam.copy(tx).multiplyScalar(dx).applyMatrix3(nm).applyQuaternion(qRoll); o.sx = vCam.x >= 0 ? 1 : -1;
+  vCam.copy(ty).multiplyScalar(dy).applyMatrix3(nm).applyQuaternion(qRoll); o.sy = vCam.y >= 0 ? 1 : -1;
   return o;
 }
 function trDraw(o, n) {                                  // the panel with its first n letters (and a cursor while typing)
   const ctx = o.cv.getContext('2d'), W2 = o.cv.width, H2 = o.cv.height, fpx = TR.font * TR.px;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W2, H2);
-  ctx.font = TR_FONT(fpx); ctx.letterSpacing = `${fpx * .08}px`; ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.font = TR_FONT(fpx); ctx.letterSpacing = `${fpx * .04}px`; ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   let left = n;
-  const total = o.words.reduce((a, w) => a + w.length, 0);
-  o.words.forEach((w, i) => {
-    const full = ctx.measureText(w).width, shown = w.slice(0, Math.max(0, Math.min(w.length, left))); left -= w.length;
+  const total = o.words.reduce((a, t) => a + t.length, 0);
+  o.words.forEach((t, i) => {
+    const full = ctx.measureText(t).width, shown = t.slice(0, Math.max(0, Math.min(t.length, left))); left -= t.length;
     const x = (W2 - full) / 2, y = (TR.padY + o.lh * (i + .5)) * TR.px;
     ctx.fillText(shown, x, y);
-    if (n < total && left < 0 && left + w.length >= 0) {       // the cursor, after the last letter typed
-      const cxp = x + ctx.measureText(shown).width + fpx * .06;
-      ctx.fillRect(cxp, y - fpx * .42, fpx * .5, fpx * .84);
-    }
+    if (n < total && left < 0 && left + t.length >= 0) ctx.fillRect(x + ctx.measureText(shown).width + fpx * .06, y - fpx * .42, fpx * .5, fpx * .84);   // the cursor
   });
   o.face.material.map.needsUpdate = true;
 }
@@ -1610,45 +1647,56 @@ function trSet(line) {                                    // show this line's tr
   if (line) { const o = trBuild(line); if (o) trList.push(o); }
 }
 function trDispose(o) {
-  o.group.removeFromParent();
-  o.group.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); } });
+  o.group.removeFromParent(); o.bb.removeFromParent();
+  for (const g of [o.group, o.bb]) g.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); } });
 }
 const ease01 = (a, b, t) => clamp((t - a) / (b - a));
 function trUpdate(now) {
-  if (trWant && !(mode === 'focus' || mode === 'free') ) trSet(null);   // the medal out, a move, the book closing: away
+  if (trWant && !(mode === 'focus' || mode === 'free')) trSet(null);   // the medal out, a move, the book closing: away
+  // turned away from the camera (the book spun round): away too
+  const cur = trList.find((o) => !o.hideT0);
+  if (cur) {
+    cur.host.updateWorldMatrix(true, false);
+    const pw0 = cur.start.clone().applyMatrix4(cur.host.matrixWorld), nw = cur.nrm.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(cur.host.matrixWorld));
+    if (nw.dot(camera.position.clone().sub(pw0)) < 0) trSet(null);
+  }
   for (let i = trList.length - 1; i >= 0; i--) {
-    const o = trList[i], t = (now - o.t0) / 1000, pg = o.pg;
+    const o = trList[i], t = (now - o.t0) / 1000, w = o.w;
     const fade = o.hideT0 ? 1 - clamp((now - o.hideT0) / 160) : 1;
     if (fade <= 0) { trDispose(o); trList.splice(i, 1); continue; }
-    const [bx0, by0, bx1, by1] = o.box, [px0, py0, px1, py1] = o.panel;
+    const [bx0, by0, bx1, by1] = o.box;
     // 1. the box draws in, settling onto the line
     const kb = outQuint(ease01(0, .22, t)), grow = (1 - kb) * 10;
-    setRect(o.rect, pg, bx0 - grow, by0 - grow, bx1 + grow, by1 + grow, .06);
+    surfRect(o.rect, w, bx0 - grow, by0 - grow, bx1 + grow, by1 + grow, .06);
     o.rect.material.opacity = kb * fade;
     // 2. a scan runs along the line, leaving a faint wash that fades
-    const ks = inOutSine(ease01(.08, .46, t)), sx = bx0 + (bx1 - bx0) * ks;
-    setSeg(o.scan.geometry.attributes.position, 0, pg, sx, by0, .08, sx, by1, .08); o.scan.geometry.attributes.position.needsUpdate = true;
+    const ks = inOutSine(ease01(.08, .46, t)), sxp = bx0 + (bx1 - bx0) * ks;
+    const sa = o.scan.geometry.attributes.position;
+    for (let k = 0; k < NS; k++) surfSeg(sa, k, w, sxp, by0 + (by1 - by0) * k / NS, .08, sxp, by0 + (by1 - by0) * (k + 1) / NS, .08);
+    sa.needsUpdate = true;
     o.scan.material.opacity = (t > .08 && t < .5 ? 1 : 0) * fade;
-    setQuad(o.sweep, pg, bx0, by0, Math.max(bx0 + .01, sx), by1, .04);
+    surfStrip(o.sweep, w, bx0, by0, Math.max(bx0 + .01, sxp), by1, .04);
     o.sweep.material.opacity = .12 * (ks > 0 ? 1 : 0) * (1 - ease01(.5, .9, t)) * fade;
-    // 3. the leader rises off the page to where the panel will be
-    const kl = outQuint(ease01(.4, .62, t));
-    const [fx, fy] = o.from, [tx, ty] = o.to;
-    setSeg(o.lead.geometry.attributes.position, 0, pg, fx, fy, .06, fx + (tx - fx) * kl, fy + (ty - fy) * kl, .06 + (TR.up - .06) * kl);
-    o.lead.geometry.attributes.position.needsUpdate = true;
+    // 3. the leader rises off the surface to where the panel will be
+    const kl = outQuint(ease01(.4, .62, t)), la = o.lead.geometry.attributes.position;
+    vA.lerpVectors(o.start, o.anchor, kl);
+    la.setXYZ(0, o.start.x, o.start.y, o.start.z); la.setXYZ(1, vA.x, vA.y, vA.z); la.needsUpdate = true;
     o.lead.material.opacity = (kl > 0 ? .9 : 0) * fade;
-    // 4. the panel opens from the leader's end, away from the text
-    const kp = outQuint(ease01(.56, .78, t)), hcur = Math.max(.5, (py1 - py0) * kp);
-    const ry0 = o.dy > 0 ? py0 : py1 - hcur, ry1 = o.dy > 0 ? py0 + hcur : py1;
-    const vis = hcur / (py1 - py0);
-    setQuad(o.face, pg, px0, ry0, px1, ry1, TR.up, o.dy > 0 ? [0, 1, 1, 1 - vis] : [0, vis, 1, 0]);
-    setRect(o.border, pg, px0, ry0, px1, ry1, TR.up + .02);
+    // 4. the panel hangs at the leader's end, turned to face the camera, and opens away from the text
+    o.host.updateWorldMatrix(true, false);
+    o.bb.position.copy(o.anchor).applyMatrix4(o.host.matrixWorld);
+    o.bb.quaternion.copy(camera.quaternion).multiply(qRoll.setFromAxisAngle(AX_Z, -rollNow));
+    const kp = outQuint(ease01(.56, .78, t)), hc = Math.max(.02, o.ph * kp), vis = hc / o.ph;
+    const xa = o.sx > 0 ? 0 : -o.pw, xb = xa + o.pw;
+    const ya = o.sy > 0 ? 0 : -hc, yb = o.sy > 0 ? hc : 0;                     // grows from the anchor's edge
+    flatQuad(o.face, xa, ya, xb, yb, o.sy > 0 ? [0, 0, 1, vis] : [0, 1 - vis, 1, 1]);
+    flatRect(o.border, xa, ya, xb, yb);
     o.face.material.opacity = (kp > 0 ? .94 : 0) * fade; o.border.material.opacity = (kp > 0 ? 1 : 0) * fade;
     // 5. then the words, one letter at a time, and the label under it
-    const total = o.words.reduce((a, w) => a + w.length, 0), n = Math.min(total, Math.floor(Math.max(0, t - .74) / .034));
+    const total = o.words.reduce((a, s2) => a + s2.length, 0), n = Math.min(total, Math.floor(Math.max(0, t - .74) / .03));
     if (n !== o.typed) { o.typed = n; trDraw(o, n); }
-    const kL = ease01(.8, 1.05, t), ly0 = py1 + 8;
-    setQuad(o.label, pg, px0, ly0, px0 + o.lw, ly0 + o.lhh, TR.up);
+    const kL = ease01(.8, 1.05, t), py0 = o.sy > 0 ? 0 : -o.ph, gapL = .8;
+    flatQuad(o.label, xa, py0 - gapL - o.lhh, xa + o.lw, py0 - gapL);
     o.label.material.opacity = .7 * kL * fade;
   }
 }
@@ -1656,10 +1704,12 @@ function trUpdate(now) {
 function trLineAt(e) {
   if (!isOpen || medalState !== 'seated' || !pageFaces.L) return null;
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
-  const h = ray.intersectObjects([...coverTargets, pageFaces.L, pageFaces.R, ...(medal ? medal.children : [])], false)[0];
-  if (!h || !h.uv || (h.object !== pageFaces.L && h.object !== pageFaces.R)) return null;
-  const pg = h.object === pageFaces.L ? 'L' : 'R', sx = h.uv.x * ART.w, sy = (1 - h.uv.y) * ART.h, m = TR.pad + 4;
-  return SCRIPT_LINES.find((l) => l.page === pg && sx > l.r[0] - m && sx < l.r[2] + m && sy > l.r[1] - m && sy < l.r[3] + m) || null;
+  const hit = ray.intersectObjects([...coverTargets, pageFaces.L, pageFaces.R, ...(medal ? medal.children : [])], false)[0];
+  if (!hit || !hit.uv || !hit.face || hit.face.materialIndex !== 0) return null;
+  const w = hit.object === pageFaces.L ? 'L' : hit.object === pageFaces.R ? 'R' : hit.object === pageFaces.S ? 'S' : null;
+  if (!w) return null;
+  const S = SURF[w], sx = hit.uv.x * S.w, sy = (1 - hit.uv.y) * S.h, m = TR.pad + 4;
+  return SCRIPT_LINES.find((l) => l.at === w && sx > l.r[0] - m && sx < l.r[2] + m && sy > l.r[1] - m && sy < l.r[3] + m) || null;
 }
 
 /* ---------------------------------------------------------------- pointer */
@@ -1715,6 +1765,7 @@ stage.addEventListener('pointermove', (e) => {
     }
   }
   if (p) { p.x = e.clientX; p.y = e.clientY; }
+  if (down && trWant && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) trSet(null);   // turning the book: the translation goes
   if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || (down && !gyroOn))) aimAt(e);
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) trSet(trLineAt(e));
