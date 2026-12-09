@@ -397,14 +397,14 @@ function studio() {
 }
 
 // the sun goes in first: the holographic shader takes its glints from directional light 0
-const sun = new THREE.DirectionalLight(0xfff2de, 2.1);
+const sun = new THREE.DirectionalLight(0xfff2de, 3.2);
 sun.position.set(-240, 460, 420);
 scene.add(sun);
 const camera = new THREE.PerspectiveCamera(26, 1, 10, 8000);
 scene.add(camera);
-// a cool bounce from low on the right: lifts the shadow side without lighting anything head-on
-const fill = new THREE.DirectionalLight(0xe8f0ff, 0.4);
-fill.position.set(430, 40, 240);
+// a faint cool bounce from low on the right and behind: keeps the shadow side from going black, no more
+const fill = new THREE.DirectionalLight(0xe8f0ff, 0.22);
+fill.position.set(430, 40, -200);
 scene.add(fill);
 // where the foil and the medal take their glints from: up and to the left, with the sun (world space, so the
 // highlights stay put when the camera moves instead of riding along with it)
@@ -418,7 +418,7 @@ const TU = { holo: { value: 1 }, holoMedal: { value: 1 }, holoLine: { value: 1 }
   mBand: { value: 1 }, mStars: { value: 1 }, mRim: { value: 1 } };
 const TM = { foil: [], sheet: null, face: null, metal: null };
 const TUNE_DEF = [
-  ['Light', [['exposure', 'Exposure', 1.08, .3, 2.5, .01], ['envI', 'Sky light', 1, 0, 3, .01], ['sun', 'Sun', 2.1, 0, 6, .05], ['irr', 'Rim glow', .5, 0, 2, .01]]],
+  ['Light', [['exposure', 'Exposure', 1.08, .3, 2.5, .01], ['envI', 'Sky light', .38, 0, 3, .01], ['sun', 'Sun', 3.2, 0, 6, .05], ['irr', 'Rim glow', .5, 0, 2, .01]]],
   ['Cover gold', [['foilEnv', 'Reflections', 1, 0, 3, .01], ['foilMetal', 'Metalness', 1, 0, 1, .01], ['foilRough', 'Roughness ×', 1, .2, 3, .01], ['foilBump', 'Emboss', 1.6, 0, 5, .05]]],
   ['Page holo', [['holo', 'Master', 1, 0, 2, .01], ['holoMedal', 'Medal discs', 1, 0, 2, .01], ['holoLine', 'Line art', 1, 0, 2, .01],
     ['glint', 'Glint', 1, 0, 3, .01], ['flake', 'Glitter', 1, 0, 3, .01], ['lineTint', 'Line rainbow tint', 1, 0, 1.25, .01], ['sheetBump', 'Page emboss', 1.5, 0, 5, .05]]],
@@ -779,10 +779,12 @@ function cardEdges(alongV) {
 
 /* the warm light spilling from behind the open book (irradiance), additive */
 function haloTexture() {
+  // an ellipse that fades to nothing before every edge of the plane, so the plane itself never shows
   const c = document.createElement('canvas'); c.width = 256; c.height = 160;
-  const ctx = c.getContext('2d'), g = ctx.createRadialGradient(118, 70, 6, 128, 80, 128);
-  g.addColorStop(0, 'rgba(255,186,90,.85)'); g.addColorStop(.42, 'rgba(236,120,64,.32)'); g.addColorStop(.75, 'rgba(190,52,60,.1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 160);
+  const ctx = c.getContext('2d'); ctx.setTransform(1, 0, 0, 160 / 256, 0, 0);
+  const g = ctx.createRadialGradient(120, 116, 6, 128, 128, 124);
+  g.addColorStop(0, 'rgba(255,186,90,.85)'); g.addColorStop(.42, 'rgba(236,120,64,.32)'); g.addColorStop(.75, 'rgba(190,52,60,.08)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
   return tex(c);
 }
 
@@ -1006,7 +1008,7 @@ async function build() {
   const big = [1400, 1900, 2880][TIER];
   const next = yieldNow;
   try { scene.environment = (await within(skyEnvironment(), 9000, null)) || studio(); } catch (e) { scene.environment = studio(); }
-  scene.environmentIntensity = 1.0;
+  scene.environmentIntensity = tune.envI;
   scene.environmentRotation.y = -0.9;                 // turns the sky so its sun sits up and to the left, with the light
   await next();
   const front = await rasterSVG('textures/front.svg', big); await next();
@@ -1220,6 +1222,8 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.075;
 controls.enablePan = false;
+// touch: one finger turns the book; two fingers turn it too while they pinch to zoom
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
 controls.rotateSpeed = coarse ? 0.9 : 0.7;
 controls.zoomSpeed = 0.8;
 controls.minPolarAngle = 0.15;
@@ -1360,7 +1364,7 @@ async function toFocus() {
 const veil = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
 camera.add(veil);
 const qUser = new THREE.Quaternion(), qSway = new THREE.Quaternion(), qTmp = new THREE.Quaternion(), qI = new THREE.Quaternion(), eTmp = new THREE.Euler();
-const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0);
+const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0), AX_Z = new THREE.Vector3(0, 0, 1);
 const spinVel = { x: 0, y: 0 };
 let medalZoom = 1, medalZoomNow = 1, medalT0 = 0, hoverNow = 0, hoverVel = 0, over = false, veilZ = 300;
 const easeOutCirc = (k) => Math.sqrt(1 - Math.pow(k - 1, 2));                      // out: leaves fast, glides to a stop
@@ -1457,8 +1461,16 @@ stage.addEventListener('pointermove', (e) => {
       const dx = e.clientX - p.x, dy = e.clientY - p.y, K = coarse ? .011 : .0085;
       applySpin(dy * K, dx * K); spinVel.x = clamp(dy * K, -.06, .06); spinVel.y = clamp(dx * K, -.06, .06);
     } else if (pts.size === 2) {
+      // two fingers: pinch zooms, moving them together turns it, twisting them spins it in place
+      const [a0, b0] = [...pts.values()].map((o) => ({ x: o.x, y: o.y }));
       p.x = e.clientX; p.y = e.clientY;
+      const [a1, b1] = [...pts.values()], K = coarse ? .011 : .0085;
       const d = pinchDist(); if (pinch0) zoomBy(pinch0 / d); pinch0 = d;
+      const mx = (a1.x + b1.x - a0.x - b0.x) / 2, my = (a1.y + b1.y - a0.y - b0.y) / 2;
+      applySpin(my * K, mx * K);
+      let tw = Math.atan2(b1.y - a1.y, b1.x - a1.x) - Math.atan2(b0.y - a0.y, b0.x - a0.x);
+      tw = Math.atan2(Math.sin(tw), Math.cos(tw));
+      qTmp.setFromAxisAngle(AX_Z, -tw); qUser.premultiply(qTmp);
     }
   }
   if (p) { p.x = e.clientX; p.y = e.clientY; }
