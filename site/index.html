@@ -392,7 +392,7 @@ const TUNE_DEF = [
   ['Cover gold', [['foilEnv', 'Reflections', 1, 0, 3, .01], ['foilMetal', 'Metalness', 1, 0, 1, .01], ['foilRough', 'Roughness ×', 1, .2, 3, .01], ['foilBump', 'Emboss', 1.6, 0, 5, .05]]],
   ['Page holo', [['holo', 'Master', 1, 0, 2, .01], ['holoMedal', 'Medal discs', 1, 0, 2, .01], ['holoLine', 'Line art', 1, 0, 2, .01],
     ['glint', 'Glint', 1, 0, 3, .01], ['flake', 'Glitter', 1, 0, 3, .01], ['lineTint', 'Line rainbow tint', 1, 0, 1.25, .01], ['sheetBump', 'Page emboss', 1.5, 0, 5, .05]]],
-  ['Medal', [['faceEnv', 'Face reflections', 1.5, 0, 4, .01], ['faceRough', 'Face roughness ×', 1, .2, 3, .01], ['irid', 'Iridescence', .22, 0, 1, .01],
+  ['Medal', [['faceEnv', 'Face reflections', 1.5, 0, 4, .01], ['faceRough', 'Face roughness ×', 2.11, .2, 3, .01], ['irid', 'Iridescence', .22, 0, 1, .01],
     ['coat', 'Clearcoat', .45, 0, 1, .01], ['mBand', 'Rainbow bands', 1, 0, 3, .01], ['mStars', 'Stars', 1, 0, 3, .01], ['mRim', 'Edge dispersion', 1, 0, 3, .01],
     ['metalEnv', 'Body reflections', 1.2, 0, 4, .01], ['metalRough', 'Body roughness ×', 1, .2, 3, .01]]],
 ];
@@ -1076,9 +1076,9 @@ function scratchMap(S) {
   const ctx = c.getContext('2d'), r = rng(31);
   ctx.fillStyle = 'rgb(140, 84, 255)'; ctx.fillRect(0, 0, S, S);
   ctx.lineCap = 'round';
-  for (let i = 0; i < 560; i++) {
-    const long = r() < .12, x = r() * S, y = r() * S, a = r() * Math.PI, len = (long ? .2 + r() * .5 : .015 + r() * .07) * S, bend = (r() - .5) * len * .3;
-    ctx.strokeStyle = `rgba(${70 + r() * 40 | 0}, ${150 + r() * 90 | 0}, 255, ${long ? .2 + r() * .25 : .25 + r() * .45})`;
+  for (let i = 0; i < 150; i++) {
+    const long = r() < .08, x = r() * S, y = r() * S, a = r() * Math.PI, len = (long ? .2 + r() * .5 : .015 + r() * .07) * S, bend = (r() - .5) * len * .3;
+    ctx.strokeStyle = `rgba(${90 + r() * 30 | 0}, ${130 + r() * 60 | 0}, 255, ${long ? .12 + r() * .15 : .15 + r() * .3})`;
     ctx.lineWidth = long ? .5 + r() * .5 : .5 + r() * .9;
     ctx.beginPath(); ctx.moveTo(x, y);
     ctx.quadraticCurveTo(x + Math.cos(a) * len / 2 - Math.sin(a) * bend, y + Math.sin(a) * len / 2 + Math.cos(a) * bend, x + Math.cos(a) * len, y + Math.sin(a) * len);
@@ -1158,11 +1158,11 @@ async function buildMedal() {
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + MEDAL_MAIN);
   };
   const metal = new THREE.MeshPhysicalMaterial({
-    color: 0xd6d6dc, metalness: 1, roughness: 1, roughnessMap: scr, metalnessMap: scr, bumpMap: scr, bumpScale: .35,
+    color: 0xd6d6dc, metalness: 1, roughness: 1, roughnessMap: scr, metalnessMap: scr, bumpMap: scr, bumpScale: .18,
     envMap: env, envMapIntensity: 1.2,
   });
   // body: back, rounded rim and edge in one turned profile (y = thickness), planar UVs so the scratches wrap it
-  const { r, t, b } = MEDAL, rf = r - b, prof = [new THREE.Vector2(0, -t / 2), new THREE.Vector2(r - b, -t / 2)];
+  const { r, t, b } = MEDAL, rf = r - b, prof = [new THREE.Vector2(r - b, -t / 2)];   // open: a face sits on each side
   for (let i = 1; i <= 5; i++) { const a = -Math.PI / 2 + Math.PI / 2 * i / 5; prof.push(new THREE.Vector2(r - b + b * Math.cos(a), -t / 2 + b + b * Math.sin(a))); }
   for (let i = 0; i <= 5; i++) { const a = Math.PI / 2 * i / 5; prof.push(new THREE.Vector2(r - b + b * Math.cos(a), t / 2 - b + b * Math.sin(a))); }
   const lathe = new THREE.LatheGeometry(prof, 96), lp = lathe.attributes.position, luv = lathe.attributes.uv;
@@ -1171,8 +1171,9 @@ async function buildMedal() {
   const faceG = new THREE.CircleGeometry(rf, 96), fp = faceG.attributes.position, fuv = faceG.attributes.uv;
   for (let i = 0; i < fp.count; i++) fuv.setXY(i, fp.getX(i) / (2 * r) + .5, fp.getY(i) / (2 * r) + .5);
   faceG.translate(0, 0, t / 2);
+  const backG = faceG.clone().rotateY(Math.PI);     // two-sided: the same face on the back, reading the right way round
   medal = new THREE.Group();
-  medal.add(new THREE.Mesh(lathe, metal), new THREE.Mesh(faceG, face));
+  medal.add(new THREE.Mesh(lathe, metal), new THREE.Mesh(faceG, face), new THREE.Mesh(backG, face));
   TM.face = face; TM.metal = metal; applyTune();
   // seated on the pocket floor of the right-hand page
   medalSeat.set(x0 + P.inset + q.d, P.H / 2 - q.y, -D / 2 + T + PT - POCKET.floor + t / 2);
@@ -1320,8 +1321,8 @@ const qUser = new THREE.Quaternion(), qSway = new THREE.Quaternion(), qTmp = new
 const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0);
 const spinVel = { x: 0, y: 0 };
 let medalZoom = 1, medalZoomNow = 1, medalT0 = 0, hoverNow = 0, hoverVel = 0, over = false, veilZ = 300;
-const easeLaunch = bezier(.2, .75, .25, 1), easeHome = bezier(.45, 0, .25, 1);
-const backOut = (s) => (k) => 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2);
+const easeOutCirc = (k) => Math.sqrt(1 - Math.pow(k - 1, 2));                      // out: leaves fast, glides to a stop
+const easeInBack = (k) => 2.70158 * k * k * k - 1.70158 * k * k;                    // in: draws back, then drives home
 function medalDist() {                               // the medal at about half the screen's shorter side
   const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), need = MEDAL.r / .5;
   return Math.max(need / t, need / (t * camera.aspect));
@@ -1340,41 +1341,37 @@ function zoomBy(f) { medalZoom = clamp(medalZoom * f, .5, Math.min(2.2, veilZ * 
 async function popMedal() {
   busy = true; medalFrom = mode; medalState = 'moving'; setMode('medal');
   play('medalout');                                  // its pop (0.09 s in) lands as the medal leaves the pocket
-  const z0 = medalSeat.z + hoverNow;
+  const z0 = medal.position.z;
   hoverNow = hoverVel = 0;
-  await tween(.07, (k) => { medal.position.z = z0 - (z0 - medalSeat.z + .4) * k; }, outQuint);            // pressed in
-  await tween(.15, (k) => { medal.position.z = medalSeat.z - .4 + 9.4 * k; }, outQuint);                // out of the pocket
+  await tween(.15, (k) => { medal.position.z = z0 + (medalSeat.z + 9 - z0) * k; }, easeOutCirc);       // straight out of the pocket
   placeVeil(); medalZoom = medalZoomNow = 1; qUser.identity(); spinVel.x = spinVel.y = 0;
   camera.attach(medal);
-  const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), p1 = new THREE.Vector3(0, 0, -medalDist()), spin = backOut(1.1), arc = p0.distanceTo(p1) * .07;
+  const p0 = medal.position.clone(), q0 = medal.quaternion.clone(), p1 = new THREE.Vector3(0, 0, -medalDist()), arc = p0.distanceTo(p1) * .07;
   tween(.7, (k) => { veil.material.opacity = .5 * k; }, outQuint);
-  await tween(.82, (k, t) => {
+  await tween(.8, (k) => {                           // straight to the middle, turning only to face the camera
     medal.position.lerpVectors(p0, p1, k);
     medal.position.y += Math.sin(Math.PI * k) * arc;
     medal.quaternion.slerpQuaternions(q0, qI, k);
-    qTmp.setFromAxisAngle(AX_Y, Math.PI * 2 * (1 - spin(t)));    // one full turn, settling past and back
-    medal.quaternion.multiply(qTmp);
-  }, easeLaunch);
+  }, easeOutCirc);
   medalT0 = performance.now(); medalState = 'out'; busy = false;
 }
 async function putBack() {
   busy = true; medalState = 'moving';
-  const HOVER = 6, p0 = medal.position.clone(), q0 = medal.quaternion.clone();
-  const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), pT = new THREE.Vector3(), qT = new THREE.Quaternion(), sT = new THREE.Vector3();
-  const above = new THREE.Matrix4();
+  const p0 = medal.position.clone(), q0 = medal.quaternion.clone();
+  const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), seat = new THREE.Matrix4(), pT = new THREE.Vector3(), qT = new THREE.Quaternion(), sT = new THREE.Vector3();
   tween(.5, (k) => { veil.material.opacity = .5 * (1 - k); }, outQuint);
-  await tween(.62, (k) => {
-    above.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z + HOVER);
+  // it draws back a little, then drives straight into its pocket (easeInBack), arriving at full speed
+  await tween(.72, (k) => {
+    seat.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z);
     lean.updateMatrixWorld(true); camera.updateMatrixWorld();
-    mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, above));
+    mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, seat));
     mL.decompose(pT, qT, sT);
     medal.position.lerpVectors(p0, pT, k);
-    medal.position.y += Math.sin(Math.PI * k) * p0.distanceTo(pT) * .05;
-    medal.quaternion.slerpQuaternions(q0, qT, k);
-  }, easeHome);
+    medal.position.y += Math.sin(Math.PI * clamp(k)) * p0.distanceTo(pT) * .05;
+    medal.quaternion.slerpQuaternions(q0, qT, clamp(k));
+  }, easeInBack);
   book.attach(medal);
-  medal.quaternion.identity(); medal.position.set(medalSeat.x, medalSeat.y, medalSeat.z + HOVER);
-  await tween(.11, (k) => { medal.position.z = medalSeat.z + HOVER * (1 - k); }, (k) => k * k * k);     // drops in
+  medal.quaternion.identity(); medal.position.copy(medalSeat);
   play('medalin');                                                                                  // click
   await tween(.22, (k) => { medal.position.z = medalSeat.z - .35 * Math.sin(Math.PI * k) * (1 - k); }, (k) => k);  // seats, with a little give
   medal.position.copy(medalSeat);
@@ -1428,6 +1425,8 @@ stage.addEventListener('pointermove', (e) => {
 });
 stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  // the medal comes out the moment it is pressed, not on release
+  if (pts.size === 1 && !busy && (mode === 'focus' || mode === 'free') && hitMedal(e)) { down = null; popMedal(); return; }
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
   stage.classList.add('drag');
@@ -1451,7 +1450,6 @@ addEventListener('pointerup', (e) => {
   down = null;
   if (busy || multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
   if (mode === 'medal') { if (medalState === 'out') putBack(); return; }
-  if ((mode === 'focus' || mode === 'free') && hitMedal(e)) { popMedal(); return; }
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets], false)[0];
   if (mode === 'focus') { play('tap'); toFree(); return; }
