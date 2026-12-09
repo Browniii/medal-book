@@ -1231,6 +1231,8 @@ controls.maxPolarAngle = Math.PI - 0.15;
 controls.enabled = false;
 
 let closedDist = 600, openDist = 900, mode = 'intro';
+// on a tall screen the focus view turns the open book on its side (the camera rolls a quarter turn), so the spread fills it
+let focusDist = 900, focusRoll = 0, rollNow = 0;
 const TARGET_OPEN = new THREE.Vector3(gutterX, 0, -D / 2);
 const TARGET_CLOSED = new THREE.Vector3(-D * .2, 0, 0);
 const VIEW_OPEN = { phi: Math.PI / 2, theta: 0 };   // straight on: the spread faces the camera
@@ -1261,11 +1263,14 @@ function layout() {
   closedDist = fitDistance(W + D, H, coarse ? .74 : .5, .74) + D;
   frontDist = fitDistance(W, H, camera.aspect < 1 ? .88 : .8, .86) + D / 2;
   openDist = fitDistance(OPEN_W, H, camera.aspect < 1 ? .97 : .9, .84);   // a little room all round
+  focusRoll = camera.aspect < .8 ? Math.PI / 2 : 0;                        // left page on top, spine across the screen
+  focusDist = focusRoll ? fitDistance(H, OPEN_W, .92, .9) : openDist;      // on its side: the book's height runs across
   const base = isOpen ? openDist : closedDist;
   controls.minDistance = base * 0.4;
   controls.maxDistance = base * 1.8;
   if (mode === 'focus' && !busy) {
-    camera.position.copy(sph(openDist, VIEW_OPEN.phi, VIEW_OPEN.theta, TARGET_OPEN)); camera.lookAt(TARGET_OPEN);
+    camera.position.copy(sph(focusDist, VIEW_OPEN.phi, VIEW_OPEN.theta, TARGET_OPEN)); camera.lookAt(TARGET_OPEN);
+    rollNow = focusRoll; camera.rotateZ(rollNow);
   } else if (mode === 'free' && !busy) {             // keep the reader's zoom through resizes
     const off = camera.position.clone().sub(controls.target);
     camera.position.copy(controls.target).add(off.multiplyScalar(isOpen ? openDist / prevO : closedDist / prevC));
@@ -1289,8 +1294,8 @@ function runTweens(now) {
 /* fly the camera from wherever it is to a view around a new target */
 // a newer flight takes over from wherever the camera is; the promise says whether this one ran to the end
 let camRun = 0;
-function flyTo(target, view, dist, dur, ease = inOut) {
-  const run = ++camRun;
+function flyTo(target, view, dist, dur, ease = inOut, roll = 0) {
+  const run = ++camRun, r0 = rollNow;
   const t0 = controls.target.clone();
   const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(t0));
   let dT = view.theta - s0.theta; dT = Math.atan2(Math.sin(dT), Math.cos(dT));
@@ -1300,6 +1305,7 @@ function flyTo(target, view, dist, dur, ease = inOut) {
     tg.lerpVectors(t0, target, k);
     camera.position.copy(sph(s0.radius + (dist - s0.radius) * k, s0.phi + (view.phi - s0.phi) * k, s0.theta + dT * k, tg));
     camera.lookAt(tg);
+    rollNow = r0 + (roll - r0) * k; camera.rotateZ(rollNow);   // turns on its side (or back) as it goes
     controls.target.copy(tg);
   }, ease).then(() => run === camRun);
 }
@@ -1341,8 +1347,9 @@ async function openBook() {
   play('open', Math.max(0, when(easeOpen, .5) * dur - .55));    // its flutter (0.55 s in) as the cover passes upright
   tween(dur, (k) => { hingeK = k0 + (1 - k0) * k; hinge(hingeK); }, easeOpen).then(() => { if (mode === 'moving' && isOpen && !viewMove) viewMove = 'focus'; });
   tween(1.1, (k) => { shadow.material.opacity = Math.max(shadow.material.opacity, k); }, outQuint, .8);
-  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.9, easeOpenCam)) return;
-  viewMove = null; busy = false; setMode('focus');
+  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, focusDist, 1.9, easeOpenCam, focusRoll)) return;
+  viewMove = null; if (medalState !== 'seated') return;   // the medal was taken out on the way
+  busy = false; setMode('focus');
 }
 async function closeBook() {
   busy = true; setMode('moving'); viewMove = null; isOpen = false; layout(); setFocusView(false);
@@ -1358,13 +1365,15 @@ async function toFree() {                            // ease back a little: the 
   play('zoomout');
   const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(TARGET_OPEN));
   if (!await flyTo(TARGET_OPEN, { phi: s0.phi, theta: s0.theta }, openDist * 1.12, .75, easeZoomOut)) return;
-  viewMove = null; busy = false; setMode('free');
+  viewMove = null; if (medalState !== 'seated') return;   // the medal was taken out on the way
+  busy = false; setMode('free');
 }
 async function toFocus() {
   busy = true; setMode('moving'); viewMove = 'focus'; setFocusView(true);
   play('zoomin');
-  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.8, easeZoomIn)) return;
-  viewMove = null; busy = false; setMode('focus');
+  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, focusDist, 1.8, easeZoomIn, focusRoll)) return;
+  viewMove = null; if (medalState !== 'seated') return;   // the medal was taken out on the way
+  busy = false; setMode('focus');
 }
 
 /* ---------------------------------------------------------------- the medal: out of its pocket and back
@@ -1373,6 +1382,7 @@ async function toFocus() {
    Tap again: it flies home, hovers over its pocket, drops in and clicks into place. */
 const veil = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
 camera.add(veil);
+const qFace = new THREE.Quaternion();               // the medal's upright: on its side too when the view is
 const qUser = new THREE.Quaternion(), qSway = new THREE.Quaternion(), qTmp = new THREE.Quaternion(), qI = new THREE.Quaternion(), eTmp = new THREE.Euler();
 const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0), AX_Z = new THREE.Vector3(0, 0, 1);
 const spinVel = { x: 0, y: 0 };
@@ -1407,10 +1417,11 @@ function seatInCamera(pT, qT) {
 let medalRun = 0, medalDir = null;                    // 'out' (on its way out, or out) | 'in' (on its way home)
 async function popMedal() {
   const run = ++medalRun, live = () => run === medalRun;
-  busy = true; if (mode !== 'medal') medalFrom = mode; medalState = 'moving'; medalDir = 'out'; setMode('medal');
+  busy = true; if (viewMove) medalFrom = viewMove; else if (mode !== 'medal') medalFrom = mode; medalState = 'moving'; medalDir = 'out'; setMode('medal');
   play('medalout');                                  // its pop (0.09 s in) lands as the medal leaves the pocket
   hoverNow = hoverVel = 0;
   placeVeil(); medalZoom = medalZoomNow = 1; qUser.identity(); spinVel.x = spinVel.y = 0;
+  qFace.setFromAxisAngle(AX_Z, -rollNow);
   const v0 = veil.material.opacity;
   tween(.7, (k) => { if (live()) veil.material.opacity = v0 + (.5 - v0) * k; }, outQuint);
   if (medal.parent !== camera) {                     // in (or just above) its pocket: straight out first
@@ -1428,7 +1439,7 @@ async function popMedal() {
     if (!live()) return;
     medal.position.lerpVectors(p0, p1, k);
     medal.position.y += Math.sin(Math.PI * k) * arc;
-    medal.quaternion.slerpQuaternions(q0, qI, k);
+    medal.quaternion.slerpQuaternions(q0, qFace, k);
     qTmp.setFromAxisAngle(AX_X, flip * (1 - k));     // about the art's own horizontal axis
     medal.quaternion.multiply(qTmp);
   }, easeOutCirc);
@@ -1526,7 +1537,7 @@ stage.addEventListener('pointermove', (e) => {
     }
   }
   if (p) { p.x = e.clientX; p.y = e.clientY; }
-  if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || down)) aimAt(e);
+  if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || (down && !gyroOn))) aimAt(e);
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) {
     over = settled() && hitMedal(e);
@@ -1537,12 +1548,12 @@ stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // the medal comes out the moment it is pressed, not on release (on its way home too: it turns round)
   if (pts.size === 1 && mode === 'medal' && medalDir === 'in' && hitMedalNow(e)) { down = null; popMedal(); return; }
-  if (pts.size === 1 && settled() && (mode === 'focus' || mode === 'free') && hitMedal(e)) { down = null; popMedal(); return; }
+  if (pts.size === 1 && ((settled() && (mode === 'focus' || mode === 'free')) || (viewMove && medalState === 'seated')) && hitMedal(e)) { down = null; popMedal(); return; }
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
   stage.classList.add('drag');
   if (!down) down = { x: e.clientX, y: e.clientY, t: performance.now(), multi: pts.size > 1 };
-  if (e.pointerType !== 'mouse' && mode === 'focus' && settled()) aimAt(e);
+  if (e.pointerType !== 'mouse' && mode === 'focus' && settled() && !gyroOn) aimAt(e);
 });
 stage.addEventListener('wheel', (e) => {
   if (mode !== 'medal') return;
@@ -1555,7 +1566,7 @@ addEventListener('pointerup', (e) => {
   release(e);
   if (pts.size) return;                               // still a finger down
   stage.classList.remove('drag');
-  if (e.pointerType !== 'mouse') aim.x = aim.y = 0;   // a finger lets go: the page settles back, slowly
+  if (e.pointerType !== 'mouse' && !gyroOn) aim.x = aim.y = 0;   // a finger lets go: the page settles back, slowly
   if (!down) return;
   const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t, multi = down.multi;
   down = null;
@@ -1574,6 +1585,36 @@ addEventListener('pointerup', (e) => {
   else closeBook();
 });
 
+/* ---------------------------------------------------------------- the phone's own tilt
+   On a phone the book leans with the phone (its gyroscope) instead of with a finger. The lean measures from a rest pose
+   that follows the hand slowly, so however the phone is held it settles back to straight. iOS asks for permission:
+   that happens on the first tap, the one that opens the book. Needs the page on HTTPS. */
+let gyroOn = false;
+const gyroBase = { x: 0, y: 0 };
+function tiltOnScreen(e) {                            // degrees: x = screen's right edge away, y = screen's top toward you
+  const a = ((screen.orientation ? screen.orientation.angle : window.orientation) || 0) % 360;
+  const b = e.beta, g = e.gamma;
+  return a === 90 ? { x: -b, y: g } : a === 180 || a === -180 ? { x: -g, y: -b } : a === 270 || a === -90 ? { x: b, y: -g } : { x: g, y: b };
+}
+function onTilt(e) {
+  if (e.beta == null || e.gamma == null) return;
+  const t = tiltOnScreen(e);
+  if (!gyroOn) { gyroOn = true; gyroBase.x = t.x; gyroBase.y = t.y; }
+  if (!(mode === 'focus' && settled())) { gyroBase.x = t.x; gyroBase.y = t.y; return; }
+  gyroBase.x += (t.x - gyroBase.x) * .006; gyroBase.y += (t.y - gyroBase.y) * .006;
+  aim.x = clamp((t.x - gyroBase.x) / 14, -1, 1);      // right edge away: the book turns its right edge to you
+  aim.y = clamp(-(t.y - gyroBase.y) / 14, -1, 1);
+}
+// listen from the start (readings just don't come until they're allowed); where the browser asks first, ask on a tap
+if (coarse && 'DeviceOrientationEvent' in window) addEventListener('deviceorientation', onTilt);
+let tiltAsked = false;
+function askTilt() {
+  if (tiltAsked || !coarse || !('DeviceOrientationEvent' in window) || typeof DeviceOrientationEvent.requestPermission !== 'function') return;
+  tiltAsked = true;
+  DeviceOrientationEvent.requestPermission().catch(() => { tiltAsked = false; });
+}
+addEventListener('touchend', askTilt); addEventListener('click', askTilt);
+
 let leanK = 0, lastNow = 0;
 const LEAN = { x: 0.085, y: 0.12 };                  // radians at the edge of the screen
 function frame(now) {
@@ -1583,7 +1624,9 @@ function frame(now) {
   const leanOn = mode === 'focus' && settled();
   leanK += ((leanOn ? 1 : 0) - leanK) * (1 - Math.pow(1 - (leanOn ? .025 : .08), f60));
   const g = leanK * leanK * (3 - 2 * leanK);
-  const tx = aim.y * LEAN.x * g, ty = -aim.x * LEAN.y * g;
+  // the pointer's place on screen, turned into the book's own across/up (the view may be on its side)
+  const cr = Math.cos(rollNow), sr = Math.sin(rollNow), bx = aim.x * cr - aim.y * sr, by = aim.x * sr + aim.y * cr;
+  const tx = by * LEAN.x * g, ty = -bx * LEAN.y * g;
   // a soft spring rather than a straight chase: it eases in and settles without a snap
   leanVel.x += (tx - leanNow.x) * .012 * f60; leanVel.y += (ty - leanNow.y) * .012 * f60;
   const damp = Math.pow(.86, f60); leanVel.x *= damp; leanVel.y *= damp;
@@ -1605,7 +1648,7 @@ function frame(now) {
     if (!pts.size) { applySpin(spinVel.x * f60, spinVel.y * f60); const d = Math.pow(.93, f60); spinVel.x *= d; spinVel.y *= d; }
     medalZoomNow += (medalZoom - medalZoomNow) * .14;
     qSway.setFromEuler(eTmp.set(Math.sin(t * .9) * .05 * idleK, Math.sin(t * .6) * .09 * idleK, 0));
-    medal.quaternion.copy(qUser).multiply(qSway);
+    medal.quaternion.copy(qUser).multiply(qFace).multiply(qSway);
     medal.position.set(0, Math.sin(t * 1.3) * .35 * idleK, -medalDist() * medalZoomNow);
   }
   if (post) post.u.uFocus.value = medal && medal.parent === camera ? -medal.position.z : camera.position.distanceTo(controls.target);
