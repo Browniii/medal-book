@@ -8,3 +8,4 @@
 /sfx/
 __pycache__/
 .claude/
+!site/og.png
