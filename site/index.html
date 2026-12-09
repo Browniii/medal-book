@@ -1309,8 +1309,13 @@ function hinge(k) {                                 // 0 = closed, 1 = open flat
 }
 let focusView = false, glowK = 1;                 // focus mode drops the backdrop shader and the glow behind the book
 function setFocusView(on) { focusView = on; document.body.classList.toggle('focus', on); }
+// a view counts as settled a moment after its move ends: until then the medal can't be taken and the book doesn't tilt
+let settleAt = 0;
+const settled = () => !busy && performance.now() > settleAt;
 function setMode(m) {
   mode = m;
+  if (m === 'focus' || m === 'free') settleAt = performance.now() + 350;
+  if (m === 'focus') aim.x = aim.y = 0;              // no lean toward wherever the pointer was before the move
   document.body.classList.toggle('free', m === 'free');
   document.body.classList.toggle('medal', m === 'medal');
   if (m !== 'focus' && m !== 'free') { over = false; document.body.classList.remove('over'); }
@@ -1406,7 +1411,7 @@ async function popMedal() {
 async function putBack(at = { x: 0, y: 0 }) {
   busy = true; medalState = 'moving';
   // flicked where it was tapped: an off-centre tap sets the axis (like pushing that edge), further out spins more
-  const off = Math.hypot(at.x, at.y), axis = off > .02 ? new THREE.Vector3(-at.y, at.x, 0).normalize() : AX_X.clone();
+  const off = Math.hypot(at.x, at.y), axis = off > .02 ? new THREE.Vector3(at.y, -at.x, 0).normalize() : AX_X.clone();
   const turns = 2 + Math.round(clamp(off) * 2), qSpin = new THREE.Quaternion();
   play('throw');                                     // the flick as it's sent home (its hit is right at the start)
   const p0 = medal.position.clone(), q0 = medal.quaternion.clone();
@@ -1479,22 +1484,22 @@ stage.addEventListener('pointermove', (e) => {
     }
   }
   if (p) { p.x = e.clientX; p.y = e.clientY; }
-  if (mode === 'focus' && (e.pointerType === 'mouse' || down)) aimAt(e);
+  if (mode === 'focus' && settled() && (e.pointerType === 'mouse' || down)) aimAt(e);
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) {
-    over = !busy && hitMedal(e);
+    over = settled() && hitMedal(e);
     document.body.classList.toggle('over', over);
   }
 });
 stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // the medal comes out the moment it is pressed, not on release
-  if (pts.size === 1 && !busy && (mode === 'focus' || mode === 'free') && hitMedal(e)) { down = null; popMedal(); return; }
+  if (pts.size === 1 && settled() && (mode === 'focus' || mode === 'free') && hitMedal(e)) { down = null; popMedal(); return; }
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
   stage.classList.add('drag');
   if (!down) down = { x: e.clientX, y: e.clientY, t: performance.now(), multi: pts.size > 1 };
-  if (e.pointerType !== 'mouse' && mode === 'focus') aimAt(e);
+  if (e.pointerType !== 'mouse' && mode === 'focus' && settled()) aimAt(e);
 });
 stage.addEventListener('wheel', (e) => {
   if (mode !== 'medal') return;
@@ -1525,33 +1530,35 @@ addEventListener('pointerup', (e) => {
   else closeBook();
 });
 
-let leanK = 0;
+let leanK = 0, lastNow = 0;
 const LEAN = { x: 0.085, y: 0.12 };                  // radians at the edge of the screen
 function frame(now) {
   runTweens(now);
+  const f60 = Math.min(3, (now - (lastNow || now)) / (1000 / 60)); lastNow = now;   // frames at 60 Hz: same feel on any refresh rate
   // the lean fades in slowly once focus has settled, and out again when it ends: never a snap
-  leanK += ((mode === 'focus' ? 1 : 0) - leanK) * (mode === 'focus' ? .025 : .08);
+  const leanOn = mode === 'focus' && settled();
+  leanK += ((leanOn ? 1 : 0) - leanK) * (1 - Math.pow(1 - (leanOn ? .025 : .08), f60));
   const g = leanK * leanK * (3 - 2 * leanK);
   const tx = aim.y * LEAN.x * g, ty = -aim.x * LEAN.y * g;
   // a soft spring rather than a straight chase: it eases in and settles without a snap
-  leanVel.x += (tx - leanNow.x) * .012; leanVel.y += (ty - leanNow.y) * .012;
-  leanVel.x *= .86; leanVel.y *= .86;
-  leanNow.x += leanVel.x; leanNow.y += leanVel.y;
+  leanVel.x += (tx - leanNow.x) * .012 * f60; leanVel.y += (ty - leanNow.y) * .012 * f60;
+  const damp = Math.pow(.86, f60); leanVel.x *= damp; leanVel.y *= damp;
+  leanNow.x += leanVel.x * f60; leanNow.y += leanVel.y * f60;
   lean.rotation.set(leanNow.x, leanNow.y + idle.ry, 0);
   if (mode === 'free') controls.update();
   if (mode === 'ready') {   // waiting to be opened: the view drifts a touch with the mouse, so the cover turns toward it and the gold catches the light
-    rdy.x += (aim.x - rdy.x) * .045; rdy.y += (aim.y - rdy.y) * .045;
+    const r = 1 - Math.pow(.955, f60); rdy.x += (aim.x - rdy.x) * r; rdy.y += (aim.y - rdy.y) * r;
     camera.position.copy(sph(frontDist, VIEW_FRONT.phi + rdy.y * .05, VIEW_FRONT.theta - rdy.x * .09, TARGET_FRONT));
     camera.lookAt(TARGET_FRONT);
   }
-  glowK += ((focusView ? 0 : 1) - glowK) * .06;
+  glowK += ((focusView ? 0 : 1) - glowK) * (1 - Math.pow(.94, f60));
   if (halo) { halo.material.opacity = shadow.material.opacity * .42 * glowK; halo.visible = halo.material.opacity > .002; }
   if (medal && medalState === 'seated') {             // lifts a touch under the mouse: it can be picked up
     hoverVel += ((over ? .7 : 0) - hoverNow) * .09; hoverVel *= .7; hoverNow += hoverVel;
     medal.position.z = medalSeat.z + hoverNow;
   } else if (medal && medalState === 'out') {         // held: it keeps turning a little after a flick, and floats
     const t = (now - medalT0) / 1000, idleK = Math.min(1, t / 1.4);
-    if (!pts.size) { applySpin(spinVel.x, spinVel.y); spinVel.x *= .93; spinVel.y *= .93; }
+    if (!pts.size) { applySpin(spinVel.x * f60, spinVel.y * f60); const d = Math.pow(.93, f60); spinVel.x *= d; spinVel.y *= d; }
     medalZoomNow += (medalZoom - medalZoomNow) * .14;
     qSway.setFromEuler(eTmp.set(Math.sin(t * .9) * .05 * idleK, Math.sin(t * .6) * .09 * idleK, 0));
     medal.quaternion.copy(qUser).multiply(qSway);
