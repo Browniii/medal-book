@@ -18,4 +18,4 @@ freely; tap the pages to return to the spread, or tap the cover to close it and 
   Because of it, this project is non-commercial.
 - Sky light: "Kloofendal 48d Partly Cloudy", Poly Haven, CC0.
 - Book and page sounds: oxidvideos (Pixabay); trimmed and levelled.
-- three.js r170 (MIT), loaded from jsDelivr.
+- three.js r170 (MIT), bundled in site/vendor/three.

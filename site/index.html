@@ -60,11 +60,21 @@ body.no-gl #flat { display: grid; } body.no-gl #loader { display: none; }
   *, *::before, *::after { animation-duration: .01s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; }
 }
 </style>
+<!-- three.js r170 (MIT) is served from this site, so nothing depends on a CDN being reachable -->
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  "three": "./vendor/three/three.module.js",
+  "three/addons/": "./vendor/three/addons/"
 } }
+</script>
+<script>
+  // watchdog: if the book hasn't appeared after 40 s (a script that failed to load, an old browser),
+  // show the flat spread instead of leaving the loader up forever
+  setTimeout(() => {
+    if (document.body.classList.contains('show')) return;
+    document.body.classList.add('no-gl');
+    const l = document.getElementById('loader'); if (l) l.style.display = 'none';
+  }, 40000);
 </script>
 </head>
 <body>
@@ -147,6 +157,16 @@ const inOut = (k) => (k < .5 ? 8 * k ** 4 : 1 - Math.pow(-2 * k + 2, 4) / 2);
 const inOutSine = (k) => -(Math.cos(Math.PI * k) - 1) / 2;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const coarse = matchMedia('(pointer: coarse)').matches;
+// resolve with `fallback` if `p` hasn't settled in `ms` (a stuck decoder must never hold the page on the loader)
+const within = (p, ms, fallback) => Promise.race([p, new Promise((r) => setTimeout(() => r(fallback), ms))]);
+// if anything still fails, show the flat spread instead of an endless loader
+function giveUp(err) {
+  console.error(err);
+  document.body.classList.add('no-gl');
+  const l = document.getElementById('loader'); if (l) l.style.display = 'none';
+}
+addEventListener('unhandledrejection', (e) => { if (!document.body.classList.contains('show')) giveUp(e.reason); });
+addEventListener('error', (e) => { if (!document.body.classList.contains('show')) giveUp(e.error || e.message); });
 
 /* ---------------------------------------------------------------- measurements (mm) */
 const B = await (await fetch('book.json')).json();
@@ -180,7 +200,10 @@ async function loadSounds() {
   master = actx.createGain(); master.gain.value = VOLUME; master.connect(actx.destination);
   actx.resume().catch(() => {});
   await Promise.all(['chime', 'open', 'close'].map(async (n) => {
-    try { clips[n] = await actx.decodeAudioData(await (await fetch(`sfx/${n}.mp3`)).arrayBuffer()); } catch (e) { /* silent */ }
+    try {
+      const buf = await (await fetch(`sfx/${n}.mp3`)).arrayBuffer();
+      clips[n] = await new Promise((ok, no) => { const r = actx.decodeAudioData(buf, ok, no); if (r && r.then) r.then(ok, no); });
+    } catch (e) { /* silent: the book works without sound */ }
   }));
 }
 let missed = null;                                  // a sound the browser held back: { name, at }
@@ -260,7 +283,9 @@ async function rasterSVG(url, pxH) {
   pxH = Math.min(pxH, maxTex);
   const sized = src.replace('<svg ', `<svg width="${pxW}" height="${pxH}" `);
   const url2 = URL.createObjectURL(new Blob([sized], { type: 'image/svg+xml' }));
-  const img = new Image(); img.src = url2; await img.decode();
+  const img = new Image();
+  await within(new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url2; }), 8000);
+  try { await img.decode(); } catch (e) { /* already loaded: drawing works without decode() */ }
   const c = document.createElement('canvas'); c.width = pxW; c.height = pxH;
   c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, pxW, pxH);
   URL.revokeObjectURL(url2);
@@ -692,7 +717,7 @@ async function build() {
   const big = coarse ? 1700 : 2880;
   // a frame between steps keeps the loader moving; the timer keeps loading going in a background tab
   const next = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 60); });
-  try { scene.environment = await skyEnvironment(); } catch (e) { scene.environment = studio(); }
+  try { scene.environment = (await within(skyEnvironment(), 9000, null)) || studio(); } catch (e) { scene.environment = studio(); }
   scene.environmentIntensity = 1.0;
   scene.environmentRotation.y = -0.9;                 // turns the sky so its sun sits up and to the left, with the light
   await next();
@@ -744,8 +769,8 @@ async function build() {
   // a soft shadow on the surface the open book lies on (seen from the front only)
   shadow = new THREE.Mesh(new THREE.PlaneGeometry(OPEN_W * 1.25, H * 1.3),
     new THREE.MeshBasicMaterial({ map: shadowTexture(), transparent: true, depthWrite: false, opacity: 0 }));
-  shadow.position.set(gutterX, -3, -D / 2 - R - 2);
-  scene.add(shadow);
+  shadow.position.set(0, -3, -R - 2.5);            // in the lean pivot's frame (pivot = centre of the open spread)
+  lean.add(shadow);
 }
 
 /* ---------------------------------------------------------------- camera framing
@@ -911,7 +936,7 @@ layout();
 const t0 = performance.now();
 await wait(1450);                             // every glyph has stamped in before the heavy raster work
 await build();
-await soundsReady;
+await within(soundsReady, 3000);
 await wait(Math.max(0, 2200 - (performance.now() - t0)));
 
 // the first render uploads every texture (a long stall): do it now, while the canvas is still invisible
