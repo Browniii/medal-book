@@ -1403,14 +1403,17 @@ async function popMedal() {
   }, easeOutCirc);
   medalT0 = performance.now(); medalState = 'out'; busy = false;
 }
-async function putBack() {
+async function putBack(at = { x: 0, y: 0 }) {
   busy = true; medalState = 'moving';
+  // flicked where it was tapped: an off-centre tap sets the axis (like pushing that edge), further out spins more
+  const off = Math.hypot(at.x, at.y), axis = off > .02 ? new THREE.Vector3(-at.y, at.x, 0).normalize() : AX_X.clone();
+  const turns = 2 + Math.round(clamp(off) * 2), qSpin = new THREE.Quaternion();
   play('throw');                                     // the flick as it's sent home (its hit is right at the start)
   const p0 = medal.position.clone(), q0 = medal.quaternion.clone();
   const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), seat = new THREE.Matrix4(), pT = new THREE.Vector3(), qT = new THREE.Quaternion(), sT = new THREE.Vector3();
   tween(.5, (k) => { veil.material.opacity = .5 * (1 - k); }, outQuint);
   // it heads straight home, gathering speed, and drives into its pocket at full speed
-  await tween(.62, (k) => {
+  await tween(.62, (k, t) => {
     seat.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z);
     lean.updateMatrixWorld(true); camera.updateMatrixWorld();
     mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, seat));
@@ -1418,6 +1421,8 @@ async function putBack() {
     medal.position.lerpVectors(p0, pT, k);
     medal.position.y += Math.sin(Math.PI * clamp(k)) * p0.distanceTo(pT) * .05;
     medal.quaternion.slerpQuaternions(q0, qT, clamp(k));
+    qSpin.setFromAxisAngle(axis, Math.PI * 2 * turns * (1 - t));     // fast, ending exactly as it lands
+    medal.quaternion.premultiply(qSpin);
   }, easeInCubic);
   book.attach(medal);
   medal.quaternion.identity(); medal.position.copy(medalSeat);
@@ -1507,7 +1512,7 @@ addEventListener('pointerup', (e) => {
   const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t, multi = down.multi;
   down = null;
   if (busy || multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
-  if (mode === 'medal') { if (medalState === 'out') putBack(); return; }
+  if (mode === 'medal') { if (medalState === 'out') putBack(ndc(e)); return; }
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
