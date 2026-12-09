@@ -1287,21 +1287,26 @@ function runTweens(now) {
 }
 
 /* fly the camera from wherever it is to a view around a new target */
+// a newer flight takes over from wherever the camera is; the promise says whether this one ran to the end
+let camRun = 0;
 function flyTo(target, view, dist, dur, ease = inOut) {
+  const run = ++camRun;
   const t0 = controls.target.clone();
   const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(t0));
   let dT = view.theta - s0.theta; dT = Math.atan2(Math.sin(dT), Math.cos(dT));
   const tg = new THREE.Vector3();
   return tween(dur, (k) => {
+    if (run !== camRun) return;
     tg.lerpVectors(t0, target, k);
     camera.position.copy(sph(s0.radius + (dist - s0.radius) * k, s0.phi + (view.phi - s0.phi) * k, s0.theta + dT * k, tg));
     camera.lookAt(tg);
     controls.target.copy(tg);
-  }, ease);
+  }, ease).then(() => run === camRun);
 }
 
 /* ---------------------------------------------------------------- states */
 let isOpen = false, busy = true, hingeK = 0;
+let viewMove = null;                                 // 'focus' | 'free' while the camera is on its way there: a tap can turn it round
 function hinge(k) {                                 // 0 = closed, 1 = open flat
   spineGroup.rotation.y = -Math.PI / 2 * k;
   frontGroup.rotation.y = -Math.PI / 2 * clamp(k * 1.08 - .04);
@@ -1331,16 +1336,16 @@ const easeOpenCam = bezier(.25, .1, .25, 1);
 const easeShut = bezier(.45, 0, .85, .9);      // the cover gathers speed and lands
 const easeShutCam = bezier(.4, 0, .2, 1);
 async function openBook() {
-  busy = true; setMode('moving'); isOpen = true; layout(); setFocusView(true);
+  busy = true; setMode('moving'); viewMove = null; isOpen = true; layout(); setFocusView(true);
   const k0 = hingeK, dur = 1.6;
   play('open', Math.max(0, when(easeOpen, .5) * dur - .55));    // its flutter (0.55 s in) as the cover passes upright
-  tween(dur, (k) => { hingeK = k0 + (1 - k0) * k; hinge(hingeK); }, easeOpen);
+  tween(dur, (k) => { hingeK = k0 + (1 - k0) * k; hinge(hingeK); }, easeOpen).then(() => { if (mode === 'moving' && isOpen && !viewMove) viewMove = 'focus'; });
   tween(1.1, (k) => { shadow.material.opacity = Math.max(shadow.material.opacity, k); }, outQuint, .8);
-  await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.9, easeOpenCam);
-  busy = false; setMode('focus');
+  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.9, easeOpenCam)) return;
+  viewMove = null; busy = false; setMode('focus');
 }
 async function closeBook() {
-  busy = true; setMode('moving'); isOpen = false; layout(); setFocusView(false);
+  busy = true; setMode('moving'); viewMove = null; isOpen = false; layout(); setFocusView(false);
   const k0 = hingeK, dur = 1.0;
   tween(.4, (k) => { shadow.material.opacity = 1 - k; }, outQuint);
   tween(dur, (k) => { hingeK = k0 * (1 - k); hinge(hingeK); }, easeShut);
@@ -1349,17 +1354,17 @@ async function closeBook() {
   busy = false; setMode('free');
 }
 async function toFree() {                            // ease back a little: the book is now yours to turn
-  busy = true; setMode('moving'); setFocusView(false);
+  busy = true; setMode('moving'); viewMove = 'free'; setFocusView(false);
   play('zoomout');
   const s0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(TARGET_OPEN));
-  await flyTo(TARGET_OPEN, { phi: s0.phi, theta: s0.theta }, openDist * 1.12, .75, easeZoomOut);
-  busy = false; setMode('free');
+  if (!await flyTo(TARGET_OPEN, { phi: s0.phi, theta: s0.theta }, openDist * 1.12, .75, easeZoomOut)) return;
+  viewMove = null; busy = false; setMode('free');
 }
 async function toFocus() {
-  busy = true; setMode('moving'); setFocusView(true);
+  busy = true; setMode('moving'); viewMove = 'focus'; setFocusView(true);
   play('zoomin');
-  await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.8, easeZoomIn);
-  busy = false; setMode('focus');
+  if (!await flyTo(TARGET_OPEN, VIEW_OPEN, openDist, 1.8, easeZoomIn)) return;
+  viewMove = null; busy = false; setMode('focus');
 }
 
 /* ---------------------------------------------------------------- the medal: out of its pocket and back
@@ -1556,13 +1561,13 @@ addEventListener('pointerup', (e) => {
   down = null;
   if (multi || moved > 8 || dt > 450 || e.target !== renderer.domElement) return;
   if (mode === 'medal') { if (medalDir === 'out') putBack(ndc(e)); return; }    // out, or still on its way out
-  if (busy) return;
+  if (busy && !viewMove) return;                      // the book opening or closing; zooms can be turned round
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
   const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
   const outside = hit && coverTargets.includes(hit.object) && hit.object !== jointBack && hit.object !== jointFront && hit.face && hit.face.materialIndex === 0;
-  if (mode === 'focus') { play('tap'); toFree(); return; }
-  if (mode !== 'free' || !hit) return;
+  if (mode === 'focus' || viewMove === 'focus') { play('tap'); toFree(); return; }
+  if ((mode !== 'free' && viewMove !== 'free') || !hit) return;
   play('tap');
   if (!isOpen) openBook();
   else if (!outside) toFocus();
