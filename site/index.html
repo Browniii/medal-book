@@ -304,7 +304,14 @@ const B = await (window.BOOK || Promise.reject()).catch(() => get('book.json').t
 const H = B.H, W = B.W, D = B.D, A = B.face, R = B.spineR, T = B.board, h = H / 2;
 // everything the book is made from starts downloading at once; the heavy work then goes one piece at a time
 const svgText = Object.fromEntries(['front', 'back', 'spine', 'spread'].map((n) => [`textures/${n}.svg`, get(`textures/${n}.svg`).then((r) => r.text())]));
-const medalImages = Promise.all([loadImage(TIER === 2 ? 'medals/patch_2048.webp' : 'medals/patch_1024.webp'), loadImage('medals/patch_mask.png')]);
+// the medals and the tribe pocket each one sits in (all share one frame template, so one chrome mask serves them all)
+const MEDALS = [
+  { name: 'patch', tribe: 'fushigi', mask: 'medals/patch_mask.png' },     // Mysterious (yellow)
+  { name: 'leak', tribe: 'nyororon', mask: 'medals/patch_mask.png' },     // Slippery (light blue)
+];
+const maskImages = {};
+for (const m of MEDALS) maskImages[m.mask] ||= loadImage(m.mask);
+const medalImages = MEDALS.map((m) => Promise.all([loadImage(`medals/${m.name}_${TIER === 2 ? 2048 : 1024}.webp`), maskImages[m.mask]]));
 Object.values(svgText).concat(medalImages).forEach((p) => p.catch(() => {}));
 const P = B.page;                       // the sheets: W x H, inset from the hinge, gutter between them, medal slots
 const SW = 2 * P.W + P.gap;             // spread width
@@ -425,7 +432,7 @@ const irrU = { value: .5 };
    kept in this browser (localStorage) and can be copied out as JSON to bake in as the defaults. */
 const TU = { holo: { value: 1 }, holoMedal: { value: 1 }, holoLine: { value: 1 }, glint: { value: 1 }, flake: { value: 1 }, lineTint: { value: 1 },
   mBand: { value: 1 }, mStars: { value: 1 }, mRim: { value: 1 } };
-const TM = { foil: [], sheet: null, face: null, metal: null };
+const TM = { foil: [], sheet: null, face: [], metal: null };
 const TUNE_DEF = [
   ['Light', [['exposure', 'Exposure', 1.08, .3, 2.5, .01], ['envI', 'Sky light', .38, 0, 3, .01], ['sun', 'Sun', 3.2, 0, 6, .05], ['irr', 'Rim glow', .5, 0, 2, .01]]],
   ['Cover gold', [['foilEnv', 'Reflections', 1, 0, 3, .01], ['foilMetal', 'Metalness', 1, 0, 1, .01], ['foilRough', 'Roughness ×', 1, .2, 3, .01], ['foilBump', 'Emboss', 1.6, 0, 5, .05]]],
@@ -448,7 +455,7 @@ function applyTune() {
     m.envMapIntensity = v.foilEnv; m.metalness = v.foilMetal; m.roughness = v.foilRough; m.bumpScale = v.foilBump;
   }
   if (TM.sheet) TM.sheet.bumpScale = v.sheetBump;
-  if (TM.face) { const f = TM.face; f.envMapIntensity = v.faceEnv; f.roughness = v.faceRough; f.iridescence = v.irid; f.clearcoat = v.coat; }
+  for (const f of TM.face) { f.envMapIntensity = v.faceEnv; f.roughness = v.faceRough; f.iridescence = v.irid; f.clearcoat = v.coat; }
   if (TM.metal) { TM.metal.envMapIntensity = v.metalEnv; TM.metal.roughness = v.metalRough; }
 }
 {
@@ -1078,16 +1085,25 @@ async function build() {
   halo.position.set(0, 4, -R - 6);
   lean.add(halo);
   await next();
-  try { await buildMedal(); } catch (e) { console.warn('medal', e); medal = null; }
+  try { await buildMedals(); } catch (e) { console.warn('medal', e); }
+  if (medalList.length) pickMedal(medalList[0]); else medal = null;
 }
 
 /* ---------------------------------------------------------------- the medal
-   The Patch medal sits in the fushigi (yellow) pocket. Face: the frame (the mask) is spun chrome, the art inside
+   Each medal sits in its tribe's pocket (Patch: fushigi, yellow; Leak: nyororon, light blue). Face: the frame (the mask) is spun chrome, the art inside
    is holographic foil with star-shaped sparkles. Edge and back: bare metal with fine scratches. It reflects its
    own small studio (a warm and a cool strip light and a softbox overhead) so it always reads as polished metal. */
-const MEDAL = { r: P.disc - .05, t: 2.5, b: .5, slot: P.slots.findIndex((q) => q.tribe === 'fushigi') };
-let medal = null, medalState = 'seated', medalFrom = 'focus';
-const medalSeat = new THREE.Vector3();
+const MEDAL = { r: P.disc - .05, t: 2.5, b: .5 };
+// medalList: one { g (the medal), home (a holder on its pocket floor, +z out of the pocket) } per medal.
+// `medal` / `medalHome` are the one being handled (hovered, out, or on its way); only one is ever out at a time.
+const medalList = [];
+let medal = null, medalHome = null, medalState = 'seated', medalFrom = 'focus';
+const medalSeat = new THREE.Vector3();               // in the holder's frame: the pocket floor is its origin
+function pickMedal(m) {
+  if (medal && medal !== m.g) medal.position.copy(medalSeat);   // the last one hovered settles back in
+  medal = m.g; medalHome = m.home;
+}
+const medalMeshes = () => medalList.flatMap((m) => m.g.children);
 
 async function loadImage(path) {
   const img = new Image(); img.decoding = 'async';
@@ -1181,29 +1197,14 @@ const MEDAL_MAIN = /* glsl */`
   totalEmissiveRadiance += add;
 }
 `;
-async function buildMedal() {
-  const q = P.slots[MEDAL.slot]; if (!q) return;
+async function buildMedals() {
   const S = TIER === 2 ? 1024 : 512;
-  const [art, mask] = await medalImages;
-  const [ormC, anC] = await medalMaps(mask, S);
-  const env = medalStudio();
-  const artT = new THREE.Texture(art); artT.colorSpace = THREE.SRGBColorSpace; artT.anisotropy = maxAniso; artT.needsUpdate = true;
-  const orm = tex(ormC, false), an = tex(anC, false), scr = tex(scratchMap(512), false);
-  const face = new THREE.MeshPhysicalMaterial({
-    map: artT, envMap: env, envMapIntensity: 1.5, roughness: 1, metalness: 1, roughnessMap: orm, metalnessMap: orm,
-    anisotropy: .8, anisotropyMap: an, iridescence: .22, iridescenceMap: orm, iridescenceIOR: 1.5, iridescenceThicknessRange: [180, 520],
-    clearcoat: .45, clearcoatRoughness: .14,
-  });
-  face.onBeforeCompile = (sh) => {
-    sh.uniforms.uHoloM = { value: orm }; sh.uniforms.uKey = keyU; Object.assign(sh.uniforms, { uMBand: TU.mBand, uMStars: TU.mStars, uMRim: TU.mRim });
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + MEDAL_PARS)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + MEDAL_MAIN);
-  };
+  const env = medalStudio(), scr = tex(scratchMap(512), false), maps = {};
   const metal = new THREE.MeshPhysicalMaterial({
     color: 0xd6d6dc, metalness: 1, roughness: 1, roughnessMap: scr, metalnessMap: scr, bumpMap: scr, bumpScale: .18,
     envMap: env, envMapIntensity: 1.2,
   });
+  TM.metal = metal;
   // body: back, rounded rim and edge in one turned profile (y = thickness), planar UVs so the scratches wrap it
   const { r, t, b } = MEDAL, rf = r - b, prof = [new THREE.Vector2(r - b, -t / 2)];   // open: a face sits on each side
   for (let i = 1; i <= 5; i++) { const a = -Math.PI / 2 + Math.PI / 2 * i / 5; prof.push(new THREE.Vector2(r - b + b * Math.cos(a), -t / 2 + b + b * Math.sin(a))); }
@@ -1215,13 +1216,44 @@ async function buildMedal() {
   for (let i = 0; i < fp.count; i++) fuv.setXY(i, fp.getX(i) / (2 * r) + .5, fp.getY(i) / (2 * r) + .5);
   faceG.translate(0, 0, t / 2);
   const backG = faceG.clone().rotateY(Math.PI);     // two-sided: the same face on the back, reading the right way round
-  medal = new THREE.Group();
-  medal.add(new THREE.Mesh(lathe, metal), new THREE.Mesh(faceG, face), new THREE.Mesh(backG, face));
-  TM.face = face; TM.metal = metal; applyTune();
-  // seated on the pocket floor of the right-hand page
-  medalSeat.set(x0 + P.inset + q.d, P.H / 2 - q.y, -D / 2 + T + PT - POCKET.floor + t / 2);
-  medal.position.copy(medalSeat);
-  book.add(medal);
+
+  for (let n = 0; n < MEDALS.length; n++) {
+    const M = MEDALS[n], q = P.slots.find((s) => s.tribe === M.tribe); if (!q) continue;
+    let art, mask;
+    try { [art, mask] = await medalImages[n]; } catch (e) { console.warn('medal', M.name, e); continue; }
+    maps[M.mask] ||= medalMaps(mask, S);
+    const [ormC, anC] = await maps[M.mask];
+    const artT = new THREE.Texture(art); artT.colorSpace = THREE.SRGBColorSpace; artT.anisotropy = maxAniso; artT.needsUpdate = true;
+    const orm = tex(ormC, false), an = tex(anC, false);
+    const face = new THREE.MeshPhysicalMaterial({
+      map: artT, envMap: env, envMapIntensity: 1.5, roughness: 1, metalness: 1, roughnessMap: orm, metalnessMap: orm,
+      anisotropy: .8, anisotropyMap: an, iridescence: .22, iridescenceMap: orm, iridescenceIOR: 1.5, iridescenceThicknessRange: [180, 520],
+      clearcoat: .45, clearcoatRoughness: .14,
+    });
+    face.onBeforeCompile = (sh) => {
+      sh.uniforms.uHoloM = { value: orm }; sh.uniforms.uKey = keyU; Object.assign(sh.uniforms, { uMBand: TU.mBand, uMStars: TU.mStars, uMRim: TU.mRim });
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\n' + MEDAL_PARS)
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + MEDAL_MAIN);
+    };
+    TM.face.push(face);
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(lathe, metal), new THREE.Mesh(faceG, face), new THREE.Mesh(backG, face));
+    // a holder on the pocket floor, facing out of the page; the medal rests at its origin
+    const home = new THREE.Object3D(), xs = x0 + P.inset + q.d, y = P.H / 2 - q.y;
+    if (q.page === 'R') {                            // right-hand page: fixed with the back board
+      home.position.set(xs, y, -D / 2 + T + PT - POCKET.floor + t / 2);
+      book.add(home);
+    } else {                                         // left-hand page: rides on the front board (closed-book coords, offset like leftFace)
+      home.position.set(xs - x0, y, D / 2 - T - PT + POCKET.floor - t / 2 - D / 2);
+      home.rotation.y = Math.PI;                     // its face looks out of the page, i.e. -z before the cover swings open
+      frontGroup.add(home);
+    }
+    home.add(g);
+    medalList.push({ name: M.name, g, home });
+    await yieldNow();
+  }
+  applyTune();
 }
 
 /* ---------------------------------------------------------------- camera framing
@@ -1420,7 +1452,7 @@ const mW = new THREE.Matrix4(), mL = new THREE.Matrix4(), mSeat = new THREE.Matr
 function seatInCamera(pT, qT) {
   mSeat.makeTranslation(medalSeat.x, medalSeat.y, medalSeat.z);
   lean.updateMatrixWorld(true); camera.updateMatrixWorld();
-  mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(book.matrixWorld, mSeat));
+  mL.copy(camera.matrixWorld).invert().multiply(mW.multiplyMatrices(medalHome.matrixWorld, mSeat));
   mL.decompose(pT, qT, sTmp);
 }
 // Out and back in can each be turned round mid-flight: a new move takes over from wherever the medal is, the old one
@@ -1481,7 +1513,7 @@ async function putBack(at = { x: 0, y: 0 }) {
       medal.quaternion.premultiply(qSpin);
     }, easeInCubic);
     if (!live()) return;
-    book.attach(medal);
+    medalHome.attach(medal);
   } else if (medal.position.z > medalSeat.z + .05) { // only just out of the pocket: straight back down
     const z0 = medal.position.z;
     await tween(.1, (k) => { if (live()) medal.position.z = z0 + (medalSeat.z - z0) * k; }, easeInCubic);
@@ -1713,7 +1745,7 @@ function trUpdate(now) {
 function trLineAt(e) {
   if (!isOpen || medalState !== 'seated' || !pageFaces.L) return null;
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
-  const hit = ray.intersectObjects([...coverTargets, pageFaces.L, pageFaces.R, ...(medal ? medal.children : [])], false)[0];
+  const hit = ray.intersectObjects([...coverTargets, pageFaces.L, pageFaces.R, ...medalMeshes()], false)[0];
   if (!hit || !hit.uv || !hit.face || hit.face.materialIndex !== 0) return null;
   const w = hit.object === pageFaces.L ? 'L' : hit.object === pageFaces.R ? 'R' : hit.object === pageFaces.S ? 'S' : null;
   if (!w) return null;
@@ -1748,11 +1780,11 @@ function hitMedalNow(e) {                            // wherever it is right now
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
   return ray.intersectObject(medal, true).length > 0;
 }
-function hitMedal(e) {                               // seated, and in sight: not still under the opening cover
-  if (!medal || medalState !== 'seated' || !isOpen) return false;
+function hitMedal(e) {                               // seated, and in sight: not still under the opening cover; which one
+  if (!medalList.length || medalState !== 'seated' || !isOpen) return null;
   const p = ndc(e); ray.setFromCamera(v2.set(p.x, p.y), camera);
-  const h = ray.intersectObjects([...coverTargets, ...medal.children], false)[0];
-  return !!h && medal.children.includes(h.object);
+  const h = ray.intersectObjects([...coverTargets, ...medalMeshes()], false)[0];
+  return (h && medalList.find((m) => m.g.children.includes(h.object))) || null;
 }
 stage.addEventListener('pointermove', (e) => {
   const p = pts.get(e.pointerId);
@@ -1779,7 +1811,9 @@ stage.addEventListener('pointermove', (e) => {
   if (mode === 'ready' && e.pointerType === 'mouse') { const q = ndc(e); aim.x = q.x; aim.y = q.y; }
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free')) trSet(trLineAt(e));
   if (e.pointerType === 'mouse' && !down && (mode === 'focus' || mode === 'free' || mode === 'moving')) {
-    over = (mode === 'moving' || settled()) && hitMedal(e);
+    const m = (mode === 'moving' || settled()) ? hitMedal(e) : null;
+    if (m && m.g !== medal) { pickMedal(m); hoverNow = hoverVel = 0; }   // the lift moves to the medal under the mouse
+    over = !!m;
     document.body.classList.toggle('over', over);
   }
 });
@@ -1787,7 +1821,10 @@ stage.addEventListener('pointerdown', (e) => {
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   // the medal comes out the moment it is pressed, not on release (on its way home too: it turns round)
   if (pts.size === 1 && mode === 'medal' && medalDir === 'in' && hitMedalNow(e)) { down = null; popMedal(); return; }
-  if (pts.size === 1 && ((settled() && (mode === 'focus' || mode === 'free')) || mode === 'moving') && hitMedal(e)) { down = null; popMedal(); return; }   // any time it's in sight, the book still opening included
+  if (pts.size === 1 && ((settled() && (mode === 'focus' || mode === 'free')) || mode === 'moving')) {   // any time it's in sight, the book still opening included
+    const m = hitMedal(e);
+    if (m) { if (m.g !== medal) { pickMedal(m); hoverNow = hoverVel = 0; } down = null; popMedal(); return; }
+  }   // any time it's in sight, the book still opening included
   if (pts.size === 2) { pinch0 = pinchDist(); if (down) down.multi = true; }
   spinVel.x = spinVel.y = 0;
   stage.classList.add('drag');
@@ -1815,7 +1852,7 @@ addEventListener('pointerup', (e) => {
   if (busy && !viewMove) return;                      // the book opening or closing; zooms can be turned round
   ray.setFromCamera(v2.set(...Object.values(ndc(e))), camera);
   // the first thing under the pointer, medal included: only the outside of the cover closes the book
-  const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...(medal ? medal.children : [])], false)[0];
+  const hit = ray.intersectObjects([...pageTargets, ...coverTargets, ...medalMeshes()], false)[0];
   const outside = hit && coverTargets.includes(hit.object) && hit.object !== jointBack && hit.object !== jointFront && hit.face && hit.face.materialIndex === 0;
   if (mode === 'focus' || viewMove === 'focus') {    // only a tap off the book leaves focus; on a phone a tap on a line of script translates it
     if (!hit) { trSet(null); play('tap'); toFree(); } else if (e.pointerType !== 'mouse') trSet(trLineAt(e));
